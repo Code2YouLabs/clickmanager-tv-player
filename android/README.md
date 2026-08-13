@@ -43,7 +43,7 @@ npm run start:lan
 No APK de desenvolvimento, configure:
 
 ```text
-http://IP_DO_MAC:4300
+http://IP_DO_MAC:4400
 ```
 
 ## Build

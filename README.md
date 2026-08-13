@@ -17,7 +17,7 @@ npm install
 npm start
 ```
 
-Por padrão, o frontend fica em `http://localhost:4200` e usa a API em
+Por padrão, o frontend fica em `http://localhost:4400` e usa a API em
 `http://localhost:8080`. Para alterar a API local, edite `src/assets/env.js`.
 
 Para testar em uma TV na mesma rede, mantenha o backend na porta `8080` e use:
@@ -26,7 +26,7 @@ Para testar em uma TV na mesma rede, mantenha o backend na porta `8080` e use:
 npm run start:lan
 ```
 
-O player ficará disponível na porta `4300` de todos os endereços locais da
+O player ficará disponível na porta `4400` de todos os endereços locais da
 máquina. O endereço da API é calculado automaticamente com o mesmo host usado
 para abrir o player.
 
