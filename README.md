@@ -3,6 +3,13 @@
 Player web independente do ClickTV para navegadores de Smart TV, Android TV,
 TV Box e computadores. O player usa somente a API pública do ClickTV.
 
+## Documentação do ecossistema
+
+A documentação geral da arquitetura, infraestrutura, ambiente local e operação
+do ClickManager está em:
+
+https://github.com/Code2YouLabs/clickmanager-docs
+
 ## Executar localmente
 
 ```bash
