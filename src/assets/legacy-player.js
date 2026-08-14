@@ -395,7 +395,9 @@
     if (item.midia.tipo === 'VIDEO') {
       media = document.createElement('video');
       media.autoplay = true;
-      media.muted = true;
+      media.muted = false;
+      media.defaultMuted = false;
+      media.volume = 1;
       media.setAttribute('playsinline', 'playsinline');
       media.setAttribute('webkit-playsinline', 'webkit-playsinline');
       media.preload = 'auto';

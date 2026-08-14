@@ -8,9 +8,9 @@
     [class.started]="interactionStarted()"
     [class]="orientationClass()"
   >
-  @if (player.configuration()?.itens?.length) {
+  @if (hasPlayback()) {
     <app-playback
-      [items]="player.configuration()!.itens"
+      [configuration]="player.configuration()!"
       (mediaChange)="player.setCurrentMedia($event)"
     />
 
@@ -126,7 +126,7 @@
     </div>
   }
 
-  @if (nativeAndroidApp || !player.configuration()?.itens?.length) {
+  @if (nativeAndroidApp || !hasPlayback()) {
     <div class="device-controls">
       @if (nativeAndroidApp) {
         <button
@@ -141,7 +141,7 @@
         </button>
       }
 
-      @if (!player.configuration()?.itens?.length) {
+      @if (!hasPlayback()) {
         <button
           class="reset-device"
           type="button"

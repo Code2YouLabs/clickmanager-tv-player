@@ -1,5 +1,5 @@
 import { fakeAsync, tick } from '@angular/core/testing';
-import { PlayerItem } from '../core/player.models';
+import { PlayerConfiguration, PlayerItem } from '../core/player.models';
 import { PlaybackComponent } from './playback.component';
 
 describe('PlaybackComponent', () => {
@@ -41,6 +41,44 @@ describe('PlaybackComponent', () => {
     expect(component.mediaVisible).toBeFalse();
     tick(500);
     expect(component.currentItem?.id).toBe(2);
+  }));
+
+  it('inicia vídeo local com áudio habilitado', () => {
+    const video = document.createElement('video');
+    spyOn(video, 'play').and.returnValue(Promise.resolve());
+    video.muted = true;
+    video.defaultMuted = true;
+    video.volume = 0;
+    component.items = [item(1, 1, 'VIDEO', null)];
+
+    component.onVideoReady(video);
+
+    expect(video.muted).toBeFalse();
+    expect(video.defaultMuted).toBeFalse();
+    expect(video.volume).toBe(1);
+  });
+
+  it('monta embed do YouTube sem mute permanente', () => {
+    component.items = [youtubeItem(1, 'VIDEO')];
+
+    const trustedUrl = String(component.youtubeUrl);
+
+    expect(trustedUrl).toContain('autoplay=1');
+    expect(trustedUrl).not.toContain('mute=1');
+  });
+
+  it('executa interrupção por intervalo e retoma a fonte principal', fakeAsync(() => {
+    component.configuration = continuousConfiguration();
+
+    expect(component.currentItem?.id).toBe(1);
+    component.onImageLoaded();
+    tick(10_000);
+    expect(component.currentItem?.id).toBe(2);
+
+    component.onImageLoaded();
+    tick(1000);
+    tick(500);
+    expect(component.currentItem?.id).toBe(1);
   }));
 
   it('avança após erro e aplica atualização somente ao terminar o item atual', fakeAsync(() => {
@@ -125,6 +163,66 @@ describe('PlaybackComponent', () => {
         altura: 1080,
         url: `https://media/${id}`,
         urlExpiraEm: null
+      }
+    };
+  }
+
+  function youtubeItem(
+    id: number,
+    type: 'VIDEO' | 'PLAYLIST' | 'LIVE'
+  ): PlayerItem {
+    return {
+      id,
+      ordem: 1,
+      duracaoSegundos: 30,
+      midia: {
+        id: id + 10,
+        nome: `YouTube ${id}`,
+        tipo: 'FONTE_EXTERNA',
+        orientacao: 'HORIZONTAL',
+        provedor: 'YOUTUBE',
+        tipoConteudo: type,
+        identificadorExterno: 'abc123',
+        mimeType: null,
+        largura: null,
+        altura: null,
+        url: null,
+        urlExpiraEm: null
+      }
+    };
+  }
+
+  function continuousConfiguration(): PlayerConfiguration {
+    return {
+      alterada: true,
+      estado: 'CONTEUDO_DISPONIVEL',
+      modo: 'CANAL_CONTINUO',
+      tela: {
+        id: 1,
+        nome: 'TV',
+        orientacao: 'HORIZONTAL',
+        versaoConfiguracao: 1
+      },
+      playlist: null,
+      itens: [],
+      canalContinuo: {
+        fontePrincipal: item(1, 1, 'IMAGEM', null),
+        interrupcoes: [
+          {
+            id: 99,
+            tipoAgendamento: 'INTERVALO',
+            intervaloSegundos: 1,
+            horarios: [],
+            prioridade: 10,
+            playlist: {
+              id: 5,
+              nome: 'Ofertas',
+              orientacao: 'HORIZONTAL',
+              versao: 1
+            },
+            itens: [item(2, 1, 'IMAGEM', 1)]
+          }
+        ]
       }
     };
   }

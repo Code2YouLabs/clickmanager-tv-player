@@ -216,6 +216,8 @@ export class PlayerFacadeService implements OnDestroy {
     const current = this.configuration();
     return {
       versaoPlayer: '1.0.2',
+      modoReproducao: current?.modo ?? 'PLAYLIST',
+      estadoReproducao: current?.modo === 'CANAL_CONTINUO' ? 'CANAL_CONTINUO' : 'PLAYLIST',
       versaoConfiguracao: current?.tela.versaoConfiguracao,
       playlistId: current?.playlist?.id,
       playlistVersao: current?.playlist?.versao,

@@ -7,7 +7,12 @@ import {
   Output
 } from '@angular/core';
 import { DomSanitizer, SafeResourceUrl } from '@angular/platform-browser';
-import { PlayerItem } from '../core/player.models';
+import {
+  PlayerConfiguration,
+  PlayerContinuousChannel,
+  PlayerInterruption,
+  PlayerItem
+} from '../core/player.models';
 
 @Component({
   selector: 'app-playback',
@@ -24,6 +29,16 @@ export class PlaybackComponent implements OnDestroy {
   mediaVisible = false;
 
   private activeItems: PlayerItem[] = [];
+  private continuousChannel: PlayerContinuousChannel | null = null;
+  private playbackMode: PlaybackMode = 'PLAYLIST';
+  private playbackState: PlaybackState = 'INITIALIZING';
+  private playbackRole: PlaybackRole = 'PLAYLIST';
+  private mainItem: PlayerItem | null = null;
+  private mainStartedAt = 0;
+  private mainResumeSeconds = 0;
+  private lastMainResumeAt = 0;
+  private lastInterruptionEndedAt = 0;
+  private interruptionTimer?: number;
   private pendingItems: PlayerItem[] | null = null;
   private currentIndex = 0;
   private mediaTimer?: number;
@@ -31,10 +46,26 @@ export class PlaybackComponent implements OnDestroy {
   private transitionInProgress = false;
   private generation = 0;
   private activeVideo?: HTMLVideoElement;
+  private readonly audioState: PlaybackAudioState = {
+    muted: false,
+    volume: 1
+  };
 
   constructor(private readonly sanitizer: DomSanitizer = {
     bypassSecurityTrustResourceUrl: (value: string) => value as unknown as SafeResourceUrl
   } as DomSanitizer) {}
+
+  @Input()
+  set configuration(value: PlayerConfiguration | null) {
+    if (value?.modo === 'CANAL_CONTINUO' && value.canalContinuo?.fontePrincipal) {
+      this.applyContinuousChannel(value.canalContinuo);
+      return;
+    }
+    this.continuousChannel = null;
+    this.playbackMode = 'PLAYLIST';
+    this.playbackRole = 'PLAYLIST';
+    this.items = value?.itens ?? [];
+  }
 
   @Input()
   set items(value: PlayerItem[]) {
@@ -51,6 +82,11 @@ export class PlaybackComponent implements OnDestroy {
   onImageLoaded(): void {
     this.revealMedia();
     this.clearMediaTimer();
+    if (this.isContinuousMain()) {
+      this.markMainStarted();
+      this.scheduleNextInterruption();
+      return;
+    }
     const duration = Math.max(1, this.currentItem?.duracaoSegundos ?? 5);
     this.mediaTimer = window.setTimeout(
       () => this.startTransition(),
@@ -60,8 +96,14 @@ export class PlaybackComponent implements OnDestroy {
 
   onVideoReady(video: HTMLVideoElement): void {
     this.activeVideo = video;
+    this.applyAudioState(video);
     this.revealMedia();
     void video.play().catch(() => undefined);
+    if (this.isContinuousMain()) {
+      this.markMainStarted();
+      this.scheduleNextInterruption();
+      return;
+    }
     this.scheduleVideoTimer();
   }
 
@@ -119,12 +161,18 @@ export class PlaybackComponent implements OnDestroy {
 
   onYoutubeLoaded(): void {
     this.revealMedia();
+    if (this.isContinuousMain()) {
+      this.markMainStarted();
+      this.scheduleNextInterruption();
+      return;
+    }
     this.scheduleExternalTimer();
   }
 
   ngOnDestroy(): void {
     this.clearMediaTimer();
     this.clearTransitionTimer();
+    this.clearInterruptionTimer();
     this.mediaChange.emit(undefined);
   }
 
@@ -144,6 +192,11 @@ export class PlaybackComponent implements OnDestroy {
   }
 
   private advance(): void {
+    if (this.playbackRole === 'INTERRUPTION'
+        && this.currentIndex >= this.activeItems.length - 1) {
+      this.resumeMain();
+      return;
+    }
     if (this.pendingItems) {
       const pending = this.pendingItems;
       this.pendingItems = null;
@@ -164,11 +217,12 @@ export class PlaybackComponent implements OnDestroy {
     this.setCurrent(items[0] ?? null);
   }
 
-  private setCurrent(item: PlayerItem | null): void {
+  private setCurrent(item: PlayerItem | null, role: PlaybackRole = this.playbackRole): void {
     this.generation += 1;
     this.activeVideo = undefined;
     this.mediaVisible = false;
     this.currentItem = item;
+    this.playbackRole = role;
     this.mediaUrl = item?.midia.url ? `${item.midia.url}#clicktv-${this.generation}` : '';
     this.youtubeUrl = item?.midia.tipo === 'FONTE_EXTERNA'
       ? this.sanitizeYoutubeUrl(this.buildYoutubeUrl(item))
@@ -199,6 +253,7 @@ export class PlaybackComponent implements OnDestroy {
   }
 
   private playVideo(video: HTMLVideoElement): void {
+    this.applyAudioState(video);
     void video.play().catch(() => undefined);
     this.scheduleVideoTimer();
   }
@@ -233,7 +288,10 @@ export class PlaybackComponent implements OnDestroy {
     if (!id || item.midia.provedor !== 'YOUTUBE') {
       return '';
     }
-    const params = 'autoplay=1&mute=1&playsinline=1&rel=0&controls=0&modestbranding=1&enablejsapi=1';
+    const start = this.playbackRole === 'MAIN' && this.mainResumeSeconds > 0
+      ? `&start=${Math.floor(this.mainResumeSeconds)}`
+      : '';
+    const params = `autoplay=1&playsinline=1&rel=0&controls=0&modestbranding=1&enablejsapi=1${start}`;
     if (item.midia.tipoConteudo === 'PLAYLIST') {
       return `https://www.youtube.com/embed/videoseries?list=${encodeURIComponent(id)}&${params}`;
     }
@@ -255,8 +313,196 @@ export class PlaybackComponent implements OnDestroy {
   private revealMedia(): void {
     this.mediaVisible = true;
   }
+
+  private applyAudioState(video: HTMLVideoElement): void {
+    video.muted = this.audioState.muted;
+    video.defaultMuted = this.audioState.muted;
+    video.volume = this.audioState.volume;
+  }
+
+  private applyContinuousChannel(channel: PlayerContinuousChannel): void {
+    this.clearMediaTimer();
+    this.clearTransitionTimer();
+    this.clearInterruptionTimer();
+    this.continuousChannel = channel;
+    this.playbackMode = 'CANAL_CONTINUO';
+    this.playbackState = 'PLAYING_MAIN';
+    this.playbackRole = 'MAIN';
+    this.mainItem = channel.fontePrincipal;
+    this.activeItems = [channel.fontePrincipal];
+    this.currentIndex = 0;
+    this.mainResumeSeconds = 0;
+    this.lastMainResumeAt = Date.now();
+    this.setCurrent(channel.fontePrincipal, 'MAIN');
+  }
+
+  private isContinuousMain(): boolean {
+    return this.playbackMode === 'CANAL_CONTINUO'
+      && this.playbackRole === 'MAIN';
+  }
+
+  private markMainStarted(): void {
+    if (!this.mainStartedAt) {
+      this.mainStartedAt = Date.now();
+    }
+    this.lastMainResumeAt = Date.now();
+  }
+
+  private scheduleNextInterruption(): void {
+    this.clearInterruptionTimer();
+    if (!this.continuousChannel?.interrupcoes?.length) {
+      return;
+    }
+    const candidate = this.nextInterruptionDelay();
+    if (!candidate) {
+      return;
+    }
+    this.interruptionTimer = window.setTimeout(
+      () => this.playInterruption(candidate.interruption),
+      Math.max(candidate.delayMs, MIN_MAIN_PLAY_MS)
+    );
+  }
+
+  private nextInterruptionDelay(): InterruptionCandidate | null {
+    const now = new Date();
+    const candidates = this.continuousChannel?.interrupcoes
+      .filter((item) => item.itens?.length)
+      .map((interruption) => ({
+        interruption,
+        delayMs: this.delayForInterruption(interruption, now)
+      }))
+      .filter((item) => item.delayMs !== null) as InterruptionCandidate[] | undefined;
+    if (!candidates?.length) {
+      return null;
+    }
+    return candidates.sort((first, second) =>
+      first.delayMs - second.delayMs
+      || second.interruption.prioridade - first.interruption.prioridade
+      || first.interruption.id - second.interruption.id
+    )[0];
+  }
+
+  private delayForInterruption(
+    interruption: PlayerInterruption,
+    now: Date
+  ): number | null {
+    if (interruption.tipoAgendamento === 'INTERVALO') {
+      const intervalo = Math.max(1, interruption.intervaloSegundos ?? 0) * 1000;
+      return Math.max(0, this.lastMainResumeAt + intervalo - now.getTime());
+    }
+    const next = (interruption.horarios || [])
+      .map((time) => nextOccurrence(time, now))
+      .filter((date): date is Date => date !== null)
+      .filter((date) => !this.wasScheduledInterruptionExecuted(interruption.id, date))
+      .sort((first, second) => first.getTime() - second.getTime())[0];
+    return next ? Math.max(0, next.getTime() - now.getTime()) : null;
+  }
+
+  private playInterruption(interruption: PlayerInterruption): void {
+    if (Date.now() - this.lastInterruptionEndedAt < INTERRUPTION_COOLDOWN_MS) {
+      this.scheduleNextInterruption();
+      return;
+    }
+    this.playbackState = 'PAUSING_MAIN';
+    this.pauseMain();
+    this.playbackState = 'PLAYING_INTERRUPTION';
+    this.activeItems = [...interruption.itens].sort((first, second) => first.ordem - second.ordem);
+    this.currentIndex = 0;
+    this.setCurrent(this.activeItems[0] ?? null, 'INTERRUPTION');
+    this.markScheduledInterruptionExecuted(interruption);
+  }
+
+  private pauseMain(): void {
+    const elapsed = this.activeVideo
+      ? this.activeVideo.currentTime
+      : (Date.now() - this.lastMainResumeAt) / 1000;
+    this.mainResumeSeconds = Math.max(0, this.mainResumeSeconds + elapsed);
+    this.activeVideo?.pause();
+  }
+
+  private resumeMain(): void {
+    this.playbackState = 'RESUMING_MAIN';
+    this.clearMediaTimer();
+    this.lastInterruptionEndedAt = Date.now();
+    this.activeItems = this.mainItem ? [this.mainItem] : [];
+    this.currentIndex = 0;
+    this.playbackState = 'PLAYING_MAIN';
+    this.setCurrent(this.mainItem, 'MAIN');
+  }
+
+  private wasScheduledInterruptionExecuted(id: number, date: Date): boolean {
+    return window.localStorage.getItem(executionKey(id, date)) === '1';
+  }
+
+  private markScheduledInterruptionExecuted(interruption: PlayerInterruption): void {
+    if (interruption.tipoAgendamento !== 'HORARIO') {
+      return;
+    }
+    const now = new Date();
+    const current = (interruption.horarios || [])
+      .map((time) => occurrenceToday(time, now))
+      .filter((date): date is Date => date !== null)
+      .find((date) => Math.abs(now.getTime() - date.getTime()) <= 60_000);
+    if (current) {
+      window.localStorage.setItem(executionKey(interruption.id, current), '1');
+    }
+  }
+
+  private clearInterruptionTimer(): void {
+    if (this.interruptionTimer !== undefined) {
+      window.clearTimeout(this.interruptionTimer);
+      this.interruptionTimer = undefined;
+    }
+  }
+}
+
+interface PlaybackAudioState {
+  muted: boolean;
+  volume: number;
+}
+
+type PlaybackMode = 'PLAYLIST' | 'CANAL_CONTINUO';
+type PlaybackRole = 'PLAYLIST' | 'MAIN' | 'INTERRUPTION';
+type PlaybackState =
+  | 'INITIALIZING'
+  | 'PLAYING_MAIN'
+  | 'PAUSING_MAIN'
+  | 'PLAYING_INTERRUPTION'
+  | 'RESUMING_MAIN'
+  | 'ERROR';
+
+interface InterruptionCandidate {
+  interruption: PlayerInterruption;
+  delayMs: number;
 }
 
 const TRANSITION_DURATION_MS = 500;
 const SEEK_SECONDS = 10;
 const DEFAULT_YOUTUBE_VIDEO_SECONDS = 3600;
+const MIN_MAIN_PLAY_MS = 10_000;
+const INTERRUPTION_COOLDOWN_MS = 10_000;
+
+function nextOccurrence(value: string, now: Date): Date | null {
+  const today = occurrenceToday(value, now);
+  if (!today) {
+    return null;
+  }
+  if (today.getTime() >= now.getTime() - 1000) {
+    return today;
+  }
+  return new Date(today.getTime() + 24 * 60 * 60 * 1000);
+}
+
+function occurrenceToday(value: string, now: Date): Date | null {
+  const match = /^(\d{2}):(\d{2})$/.exec(value);
+  if (!match) {
+    return null;
+  }
+  const date = new Date(now);
+  date.setHours(Number(match[1]), Number(match[2]), 0, 0);
+  return date;
+}
+
+function executionKey(id: number, date: Date): string {
+  return `clicktv.continuous.executed.${id}.${date.toISOString().slice(0, 10)}.${date.toTimeString().slice(0, 5)}`;
+}

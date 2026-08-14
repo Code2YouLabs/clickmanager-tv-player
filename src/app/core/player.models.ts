@@ -65,16 +65,38 @@ export interface PlayerItem {
   midia: PlayerMedia;
 }
 
+export type PlayerPlaybackMode = 'PLAYLIST' | 'CANAL_CONTINUO';
+export type PlayerInterruptionScheduleType = 'INTERVALO' | 'HORARIO';
+
+export interface PlayerContinuousChannel {
+  fontePrincipal: PlayerItem;
+  interrupcoes: PlayerInterruption[];
+}
+
+export interface PlayerInterruption {
+  id: number;
+  tipoAgendamento: PlayerInterruptionScheduleType;
+  intervaloSegundos: number | null;
+  horarios: string[];
+  prioridade: number;
+  playlist: PlayerPlaylist;
+  itens: PlayerItem[];
+}
+
 export interface PlayerConfiguration {
   alterada: boolean;
   estado: 'CONTEUDO_DISPONIVEL' | 'SEM_CONTEUDO';
+  modo?: PlayerPlaybackMode;
   tela: PlayerScreen;
   playlist: PlayerPlaylist | null;
   itens: PlayerItem[];
+  canalContinuo?: PlayerContinuousChannel | null;
 }
 
 export interface HeartbeatPayload {
   versaoPlayer?: string;
+  modoReproducao?: PlayerPlaybackMode;
+  estadoReproducao?: string;
   versaoConfiguracao?: number;
   playlistId?: number;
   playlistVersao?: number;
