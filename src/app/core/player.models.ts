@@ -46,12 +46,15 @@ export interface PlayerPlaylist {
 export interface PlayerMedia {
   id: number;
   nome: string;
-  tipo: 'IMAGEM' | 'VIDEO';
+  tipo: 'IMAGEM' | 'VIDEO' | 'FONTE_EXTERNA';
   orientacao: PlayerScreen['orientacao'];
-  mimeType: string;
+  provedor?: 'YOUTUBE' | null;
+  tipoConteudo?: 'VIDEO' | 'PLAYLIST' | 'LIVE' | null;
+  identificadorExterno?: string | null;
+  mimeType: string | null;
   largura: number | null;
   altura: number | null;
-  url: string;
+  url: string | null;
   urlExpiraEm: string | null;
 }
 

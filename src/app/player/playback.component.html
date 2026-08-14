@@ -10,7 +10,7 @@
         (load)="onImageLoaded()"
         (error)="onMediaError()"
       >
-    } @else {
+    } @else if (item.midia.tipo === 'VIDEO') {
       <video
         #video
         class="media"
@@ -25,6 +25,21 @@
         (ended)="onVideoEnded()"
         (error)="onMediaError()"
       ></video>
+    } @else {
+      @if (youtubeUrl) {
+        <iframe
+          class="media"
+          [class.media-visible]="mediaVisible"
+          [src]="youtubeUrl"
+          [title]="item.midia.nome"
+          allow="autoplay; encrypted-media; fullscreen; picture-in-picture"
+          referrerpolicy="strict-origin-when-cross-origin"
+          (load)="onYoutubeLoaded()"
+          (error)="onMediaError()"
+        ></iframe>
+      } @else {
+        <div class="empty-frame"></div>
+      }
     }
   } @else {
     <div class="empty-frame"></div>
