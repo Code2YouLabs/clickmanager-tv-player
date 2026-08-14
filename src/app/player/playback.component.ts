@@ -34,6 +34,9 @@ export class PlaybackComponent implements OnDestroy {
   private playbackState: PlaybackState = 'INITIALIZING';
   private playbackRole: PlaybackRole = 'PLAYLIST';
   private mainItem: PlayerItem | null = null;
+  private mainItems: PlayerItem[] = [];
+  private mainIndex = 0;
+  private advanceBaseAfterBreak = false;
   private mainStartedAt = 0;
   private mainResumeSeconds = 0;
   private lastMainResumeAt = 0;
@@ -57,6 +60,20 @@ export class PlaybackComponent implements OnDestroy {
 
   @Input()
   set configuration(value: PlayerConfiguration | null) {
+    if (value?.programacao?.tipo === 'CANAL' && value.programacao.canal?.bases?.length) {
+      this.applyChannelProgram(
+        value.programacao.canal.bases,
+        value.programacao.canal.blocos || []
+      );
+      return;
+    }
+    if (value?.programacao?.tipo === 'PLAYLIST') {
+      this.continuousChannel = null;
+      this.playbackMode = 'PLAYLIST';
+      this.playbackRole = 'PLAYLIST';
+      this.items = value?.itens ?? [];
+      return;
+    }
     if (value?.modo === 'CANAL_CONTINUO' && value.canalContinuo?.fontePrincipal) {
       this.applyContinuousChannel(value.canalContinuo);
       return;
@@ -159,7 +176,8 @@ export class PlaybackComponent implements OnDestroy {
     this.startTransition();
   }
 
-  onYoutubeLoaded(): void {
+  onYoutubeLoaded(frame?: HTMLIFrameElement): void {
+    this.requestYoutubePlayback(frame);
     this.revealMedia();
     if (this.isContinuousMain()) {
       this.markMainStarted();
@@ -184,6 +202,9 @@ export class PlaybackComponent implements OnDestroy {
     this.clearMediaTimer();
     this.transitionInProgress = true;
     this.mediaVisible = false;
+    if (this.activeVideo) {
+      this.fadeVideoVolume(this.activeVideo, 0, TRANSITION_DURATION_MS);
+    }
     this.transitionTimer = window.setTimeout(() => {
       this.transitionTimer = undefined;
       this.advance();
@@ -195,6 +216,10 @@ export class PlaybackComponent implements OnDestroy {
     if (this.playbackRole === 'INTERRUPTION'
         && this.currentIndex >= this.activeItems.length - 1) {
       this.resumeMain();
+      return;
+    }
+    if (this.isContinuousMain()) {
+      this.advanceMainAfterNaturalEnd();
       return;
     }
     if (this.pendingItems) {
@@ -329,11 +354,24 @@ export class PlaybackComponent implements OnDestroy {
     this.playbackState = 'PLAYING_MAIN';
     this.playbackRole = 'MAIN';
     this.mainItem = channel.fontePrincipal;
+    this.mainItems = [channel.fontePrincipal];
+    this.mainIndex = 0;
+    this.advanceBaseAfterBreak = false;
     this.activeItems = [channel.fontePrincipal];
     this.currentIndex = 0;
     this.mainResumeSeconds = 0;
     this.lastMainResumeAt = Date.now();
     this.setCurrent(channel.fontePrincipal, 'MAIN');
+  }
+
+  private applyChannelProgram(bases: PlayerItem[], blocos: PlayerInterruption[]): void {
+    const orderedBases = [...bases].sort((first, second) => first.ordem - second.ordem);
+    this.applyContinuousChannel({
+      fontePrincipal: orderedBases[0],
+      interrupcoes: blocos
+    });
+    this.mainItems = orderedBases;
+    this.mainIndex = 0;
   }
 
   private isContinuousMain(): boolean {
@@ -424,10 +462,57 @@ export class PlaybackComponent implements OnDestroy {
     this.playbackState = 'RESUMING_MAIN';
     this.clearMediaTimer();
     this.lastInterruptionEndedAt = Date.now();
+    if (this.advanceBaseAfterBreak) {
+      this.advanceBaseAfterBreak = false;
+      this.advanceMainIndex();
+    }
     this.activeItems = this.mainItem ? [this.mainItem] : [];
     this.currentIndex = 0;
     this.playbackState = 'PLAYING_MAIN';
     this.setCurrent(this.mainItem, 'MAIN');
+  }
+
+  private advanceMainAfterNaturalEnd(): void {
+    const candidate = this.nextInterruptionDelay();
+    if (candidate && candidate.delayMs <= BLOCK_ANTICIPATION_SECONDS * 1000) {
+      this.advanceBaseAfterBreak = true;
+      this.playInterruption(candidate.interruption);
+      return;
+    }
+    this.advanceMainIndex();
+    this.activeItems = this.mainItem ? [this.mainItem] : [];
+    this.currentIndex = 0;
+    this.setCurrent(this.mainItem, 'MAIN');
+  }
+
+  private advanceMainIndex(): void {
+    if (!this.mainItems.length) {
+      this.mainItem = null;
+      return;
+    }
+    this.mainIndex = (this.mainIndex + 1) % this.mainItems.length;
+    this.mainItem = this.mainItems[this.mainIndex];
+    this.mainResumeSeconds = 0;
+  }
+
+  private requestYoutubePlayback(frame?: HTMLIFrameElement): void {
+    const target = frame?.contentWindow;
+    if (!target) {
+      return;
+    }
+    target.postMessage(JSON.stringify({ event: 'command', func: 'playVideo', args: [] }), '*');
+    target.postMessage(JSON.stringify({ event: 'command', func: 'unMute', args: [] }), '*');
+  }
+
+  private fadeVideoVolume(video: HTMLVideoElement, target: number, durationMs: number): void {
+    const start = video.volume;
+    const steps = 5;
+    const delta = (target - start) / steps;
+    for (let step = 1; step <= steps; step++) {
+      window.setTimeout(() => {
+        video.volume = Math.max(0, Math.min(this.audioState.volume, start + delta * step));
+      }, (durationMs / steps) * step);
+    }
   }
 
   private wasScheduledInterruptionExecuted(id: number, date: Date): boolean {
@@ -481,6 +566,7 @@ const SEEK_SECONDS = 10;
 const DEFAULT_YOUTUBE_VIDEO_SECONDS = 3600;
 const MIN_MAIN_PLAY_MS = 10_000;
 const INTERRUPTION_COOLDOWN_MS = 10_000;
+const BLOCK_ANTICIPATION_SECONDS = 60;
 
 function nextOccurrence(value: string, now: Date): Date | null {
   const today = occurrenceToday(value, now);

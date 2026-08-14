@@ -57,6 +57,8 @@ export class AppComponent implements OnInit, OnDestroy {
     return Boolean(
       configuration?.itens?.length
       || configuration?.canalContinuo?.fontePrincipal
+      || configuration?.programacao?.canal?.bases?.length
+      || configuration?.programacao?.tipo === 'PLAYLIST'
     );
   });
 

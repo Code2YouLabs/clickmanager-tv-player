@@ -182,8 +182,12 @@ export class PlayerFacadeService implements OnDestroy {
       itens: [...response.itens].sort((first, second) => first.ordem - second.ordem)
     };
     this.configuration.set(normalized);
+    const hasPlayback = normalized.itens.length > 0
+      || Boolean(normalized.canalContinuo?.fontePrincipal)
+      || Boolean(normalized.programacao?.canal?.bases?.length)
+      || normalized.programacao?.tipo === 'PLAYLIST';
     this.state.set(
-      normalized.estado === 'SEM_CONTEUDO' || normalized.itens.length === 0
+      normalized.estado === 'SEM_CONTEUDO' || !hasPlayback
         ? 'SEM_CONTEUDO'
         : 'REPRODUZINDO'
     );
@@ -217,7 +221,7 @@ export class PlayerFacadeService implements OnDestroy {
     return {
       versaoPlayer: '1.0.2',
       modoReproducao: current?.modo ?? 'PLAYLIST',
-      estadoReproducao: current?.modo === 'CANAL_CONTINUO' ? 'CANAL_CONTINUO' : 'PLAYLIST',
+      estadoReproducao: current?.programacao?.tipo === 'CANAL' ? 'PLAYING_BASE' : current?.modo === 'CANAL_CONTINUO' ? 'CANAL_CONTINUO' : 'PLAYLIST',
       versaoConfiguracao: current?.tela.versaoConfiguracao,
       playlistId: current?.playlist?.id,
       playlistVersao: current?.playlist?.versao,

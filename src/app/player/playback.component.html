@@ -27,13 +27,14 @@
     } @else {
       @if (youtubeUrl) {
         <iframe
+          #youtubeFrame
           class="media"
           [class.media-visible]="mediaVisible"
           [src]="youtubeUrl"
           [title]="item.midia.nome"
           allow="autoplay; encrypted-media; fullscreen; picture-in-picture"
           referrerpolicy="strict-origin-when-cross-origin"
-          (load)="onYoutubeLoaded()"
+          (load)="onYoutubeLoaded(youtubeFrame)"
           (error)="onMediaError()"
         ></iframe>
       } @else {

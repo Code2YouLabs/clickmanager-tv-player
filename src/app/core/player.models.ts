@@ -67,10 +67,26 @@ export interface PlayerItem {
 
 export type PlayerPlaybackMode = 'PLAYLIST' | 'CANAL_CONTINUO';
 export type PlayerInterruptionScheduleType = 'INTERVALO' | 'HORARIO';
+export type PlayerProgramType = 'PLAYLIST' | 'CANAL';
 
 export interface PlayerContinuousChannel {
   fontePrincipal: PlayerItem;
   interrupcoes: PlayerInterruption[];
+}
+
+export interface PlayerChannelProgram {
+  bases: PlayerItem[];
+  blocos: PlayerInterruption[];
+  janelaAntecipacaoSegundos: number;
+}
+
+export interface PlayerProgram {
+  id: number;
+  nome: string;
+  tipo: PlayerProgramType;
+  versao: number;
+  playlist: PlayerPlaylist | null;
+  canal: PlayerChannelProgram | null;
 }
 
 export interface PlayerInterruption {
@@ -91,6 +107,7 @@ export interface PlayerConfiguration {
   playlist: PlayerPlaylist | null;
   itens: PlayerItem[];
   canalContinuo?: PlayerContinuousChannel | null;
+  programacao?: PlayerProgram | null;
 }
 
 export interface HeartbeatPayload {
