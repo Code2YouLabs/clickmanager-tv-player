@@ -117,6 +117,30 @@ describe('PlaybackComponent', () => {
     expect(resumedVideo.currentTime).toBe(42);
   }));
 
+  it('retoma YouTube principal usando seekTo após bloco comercial', fakeAsync(() => {
+    const initialFrame = youtubeFrame();
+    component.configuration = continuousConfiguration(youtubeItem(1, 'VIDEO'));
+    component.onYoutubeLoaded(initialFrame.frame);
+
+    tick(10_000);
+    expect(component.currentItem?.id).toBe(2);
+    component.onImageLoaded();
+    tick(1500);
+    expect(component.currentItem?.id).toBe(1);
+    expect(String(component.youtubeUrl)).toContain('start=10');
+
+    const resumedFrame = youtubeFrame();
+    component.onYoutubeLoaded(resumedFrame.frame);
+
+    const commands = resumedFrame.postMessage.calls.allArgs()
+      .map(([message]) => JSON.parse(message as string));
+    expect(commands).toContain(jasmine.objectContaining({
+      event: 'command',
+      func: 'seekTo',
+      args: [10, true],
+    }));
+  }));
+
   it('avança após erro e aplica atualização somente ao terminar o item atual', fakeAsync(() => {
     component.items = [item(1, 1, 'VIDEO', null), item(2, 2, 'IMAGEM', 1)];
     component.items = [item(3, 1, 'IMAGEM', 1)];
@@ -261,6 +285,17 @@ describe('PlaybackComponent', () => {
           }
         ]
       }
+    };
+  }
+
+  function youtubeFrame(): {
+    frame: HTMLIFrameElement;
+    postMessage: jasmine.Spy;
+  } {
+    const postMessage = jasmine.createSpy('postMessage');
+    return {
+      frame: { contentWindow: { postMessage } } as unknown as HTMLIFrameElement,
+      postMessage,
     };
   }
 });

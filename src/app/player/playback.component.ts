@@ -56,6 +56,7 @@ export class PlaybackComponent implements OnDestroy {
   private generation = 0;
   private activeVideo?: HTMLVideoElement;
   private activeYoutubeFrame?: HTMLIFrameElement;
+  private youtubeCommandTimers: number[] = [];
   private readonly audioState: PlaybackAudioState = {
     muted: false,
     volume: 1
@@ -196,7 +197,7 @@ export class PlaybackComponent implements OnDestroy {
 
   onYoutubeLoaded(frame?: HTMLIFrameElement): void {
     this.activeYoutubeFrame = frame;
-    this.requestYoutubePlayback(frame);
+    this.requestYoutubePlayback(frame, this.currentYoutubeResumeSeconds());
     this.revealMedia();
     if (this.paused) {
       this.pauseYoutube();
@@ -218,6 +219,7 @@ export class PlaybackComponent implements OnDestroy {
     this.clearMediaTimer();
     this.clearTransitionTimer();
     this.clearInterruptionTimer();
+    this.clearYoutubeCommandTimers();
     this.mediaChange.emit(undefined);
   }
 
@@ -272,6 +274,7 @@ export class PlaybackComponent implements OnDestroy {
 
   private setCurrent(item: PlayerItem | null, role: PlaybackRole = this.playbackRole): void {
     this.generation += 1;
+    this.clearYoutubeCommandTimers();
     this.activeVideo = undefined;
     this.activeYoutubeFrame = undefined;
     this.mediaVisible = false;
@@ -534,13 +537,16 @@ export class PlaybackComponent implements OnDestroy {
     this.mainResumeSeconds = 0;
   }
 
-  private requestYoutubePlayback(frame?: HTMLIFrameElement): void {
+  private requestYoutubePlayback(frame?: HTMLIFrameElement, seekSeconds = 0): void {
     const target = frame?.contentWindow;
     if (!target) {
       return;
     }
-    target.postMessage(JSON.stringify({ event: 'command', func: 'playVideo', args: [] }), '*');
-    target.postMessage(JSON.stringify({ event: 'command', func: 'unMute', args: [] }), '*');
+    this.postYoutubePlaybackCommands(target, seekSeconds);
+    if (seekSeconds > 0) {
+      this.scheduleYoutubeCommand(() => this.postYoutubePlaybackCommands(target, seekSeconds), 500);
+      this.scheduleYoutubeCommand(() => this.postYoutubePlaybackCommands(target, seekSeconds), 1500);
+    }
   }
 
   private pauseExecution(): void {
@@ -576,7 +582,7 @@ export class PlaybackComponent implements OnDestroy {
       this.playVideo(this.activeVideo);
     }
     if (this.currentItem?.midia.tipo === 'FONTE_EXTERNA') {
-      this.requestYoutubePlayback(this.activeYoutubeFrame);
+      this.requestYoutubePlayback(this.activeYoutubeFrame, this.currentYoutubeResumeSeconds());
     }
     if (this.pausedMediaRemainingMs !== null) {
       const remaining = this.pausedMediaRemainingMs;
@@ -593,6 +599,33 @@ export class PlaybackComponent implements OnDestroy {
   private pauseYoutube(): void {
     const target = this.activeYoutubeFrame?.contentWindow;
     target?.postMessage(JSON.stringify({ event: 'command', func: 'pauseVideo', args: [] }), '*');
+  }
+
+  private currentYoutubeResumeSeconds(): number {
+    return this.playbackRole === 'MAIN' && this.mainResumeSeconds > 0
+      ? Math.floor(this.mainResumeSeconds)
+      : 0;
+  }
+
+  private postYoutubePlaybackCommands(target: Window, seekSeconds: number): void {
+    if (seekSeconds > 0) {
+      target.postMessage(JSON.stringify({ event: 'command', func: 'seekTo', args: [seekSeconds, true] }), '*');
+    }
+    target.postMessage(JSON.stringify({ event: 'command', func: 'playVideo', args: [] }), '*');
+    target.postMessage(JSON.stringify({ event: 'command', func: 'unMute', args: [] }), '*');
+  }
+
+  private scheduleYoutubeCommand(command: () => void, delayMs: number): void {
+    const timer = window.setTimeout(() => {
+      this.youtubeCommandTimers = this.youtubeCommandTimers.filter((item) => item !== timer);
+      command();
+    }, delayMs);
+    this.youtubeCommandTimers.push(timer);
+  }
+
+  private clearYoutubeCommandTimers(): void {
+    this.youtubeCommandTimers.forEach((timer) => window.clearTimeout(timer));
+    this.youtubeCommandTimers = [];
   }
 
   private fadeVideoVolume(video: HTMLVideoElement, target: number, durationMs: number): void {
