@@ -81,6 +81,42 @@ describe('PlaybackComponent', () => {
     expect(component.currentItem?.id).toBe(1);
   }));
 
+  it('pause congela o timer da interrupção e play retoma o contador restante', fakeAsync(() => {
+    component.configuration = continuousConfiguration();
+    component.onImageLoaded();
+
+    tick(5000);
+    component.onRemoteKeyDown(new KeyboardEvent('keydown', { key: 'MediaPause' }));
+    tick(20_000);
+    expect(component.currentItem?.id).toBe(1);
+
+    component.onRemoteKeyDown(new KeyboardEvent('keydown', { key: 'MediaPlay' }));
+    tick(4999);
+    expect(component.currentItem?.id).toBe(1);
+    tick(1);
+    expect(component.currentItem?.id).toBe(2);
+  }));
+
+  it('retoma vídeo principal no ponto anterior após bloco comercial', fakeAsync(() => {
+    const mainVideo = document.createElement('video');
+    spyOn(mainVideo, 'play').and.returnValue(Promise.resolve());
+    spyOn(mainVideo, 'pause');
+    Object.defineProperty(mainVideo, 'currentTime', { value: 42, writable: true, configurable: true });
+    component.configuration = continuousConfiguration(item(1, 1, 'VIDEO', null));
+    component.onVideoReady(mainVideo);
+
+    tick(10_000);
+    expect(component.currentItem?.id).toBe(2);
+    component.onImageLoaded();
+    tick(1500);
+    expect(component.currentItem?.id).toBe(1);
+
+    const resumedVideo = document.createElement('video');
+    spyOn(resumedVideo, 'play').and.returnValue(Promise.resolve());
+    component.onVideoReady(resumedVideo);
+    expect(resumedVideo.currentTime).toBe(42);
+  }));
+
   it('avança após erro e aplica atualização somente ao terminar o item atual', fakeAsync(() => {
     component.items = [item(1, 1, 'VIDEO', null), item(2, 2, 'IMAGEM', 1)];
     component.items = [item(3, 1, 'IMAGEM', 1)];
@@ -192,7 +228,7 @@ describe('PlaybackComponent', () => {
     };
   }
 
-  function continuousConfiguration(): PlayerConfiguration {
+  function continuousConfiguration(main: PlayerItem = item(1, 1, 'IMAGEM', null)): PlayerConfiguration {
     return {
       alterada: true,
       estado: 'CONTEUDO_DISPONIVEL',
@@ -206,10 +242,11 @@ describe('PlaybackComponent', () => {
       playlist: null,
       itens: [],
       canalContinuo: {
-        fontePrincipal: item(1, 1, 'IMAGEM', null),
+        fontePrincipal: main,
         interrupcoes: [
           {
             id: 99,
+            ordem: 0,
             tipoAgendamento: 'INTERVALO',
             intervaloSegundos: 1,
             horarios: [],

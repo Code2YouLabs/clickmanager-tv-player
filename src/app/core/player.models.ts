@@ -91,6 +91,7 @@ export interface PlayerProgram {
 
 export interface PlayerInterruption {
   id: number;
+  ordem?: number | null;
   tipoAgendamento: PlayerInterruptionScheduleType;
   intervaloSegundos: number | null;
   horarios: string[];
