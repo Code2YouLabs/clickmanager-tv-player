@@ -156,6 +156,27 @@ describe('PlaybackComponent', () => {
     expect(component.currentItem?.id).toBe(2);
   }));
 
+  it('avança para o próximo vídeo base após bloco comercial quando há múltiplas bases', fakeAsync(() => {
+    const firstBase = { ...youtubeItem(1, 'VIDEO'), ordem: 1 };
+    const secondBase = { ...youtubeItem(4, 'VIDEO'), ordem: 2 };
+    const configuration = channelProgramConfiguration([firstBase, secondBase]);
+    component.configuration = configuration;
+    component.onYoutubeLoaded(youtubeFrame().frame);
+    tick(750);
+
+    tick(10_000);
+    expect(component.currentItem?.id).toBe(2);
+
+    component.onImageLoaded();
+    tick(1500);
+    expect(component.currentItem?.id).toBe(3);
+
+    component.onImageLoaded();
+    tick(1500);
+    expect(component.currentItem?.id).toBe(4);
+    expect(String(component.youtubeUrl)).not.toContain('start=');
+  }));
+
   it('avança após erro e aplica atualização somente ao terminar o item atual', fakeAsync(() => {
     component.items = [item(1, 1, 'VIDEO', null), item(2, 2, 'IMAGEM', 1)];
     component.items = [item(3, 1, 'IMAGEM', 1)];
@@ -303,7 +324,8 @@ describe('PlaybackComponent', () => {
     };
   }
 
-  function channelProgramConfiguration(main: PlayerItem = item(1, 1, 'IMAGEM', null)): PlayerConfiguration {
+  function channelProgramConfiguration(main: PlayerItem | PlayerItem[] = item(1, 1, 'IMAGEM', null)): PlayerConfiguration {
+    const bases = Array.isArray(main) ? main : [main];
     return {
       alterada: true,
       estado: 'CONTEUDO_DISPONIVEL',
@@ -328,7 +350,7 @@ describe('PlaybackComponent', () => {
         versao: 3,
         playlist: null,
         canal: {
-          bases: [main],
+          bases,
           blocos: [
             {
               id: 6,

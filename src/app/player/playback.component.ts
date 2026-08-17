@@ -597,10 +597,12 @@ export class PlaybackComponent implements OnDestroy {
       interruption: this.interruptionSummary(interruption),
       currentMain: this.itemSummary(this.mainItem),
       currentPlayback: this.itemSummary(this.currentItem),
-      mainResumeSeconds: this.mainResumeSeconds
+      mainResumeSeconds: this.mainResumeSeconds,
+      willAdvanceBaseAfterBreak: this.advanceBaseAfterBreak || this.mainItems.length > 1
     });
     this.playbackState = 'PAUSING_MAIN';
     this.pauseMain();
+    this.advanceBaseAfterBreak = this.advanceBaseAfterBreak || this.mainItems.length > 1;
     this.playbackState = 'PLAYING_INTERRUPTION';
     this.activeItems = [...interruption.itens].sort((first, second) => first.ordem - second.ordem);
     this.currentIndex = 0;
