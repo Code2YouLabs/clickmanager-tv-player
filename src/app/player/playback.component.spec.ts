@@ -121,6 +121,7 @@ describe('PlaybackComponent', () => {
     const initialFrame = youtubeFrame();
     component.configuration = continuousConfiguration(youtubeItem(1, 'VIDEO'));
     component.onYoutubeLoaded(initialFrame.frame);
+    tick(750);
 
     tick(10_000);
     expect(component.currentItem?.id).toBe(2);
@@ -131,6 +132,9 @@ describe('PlaybackComponent', () => {
 
     const resumedFrame = youtubeFrame();
     component.onYoutubeLoaded(resumedFrame.frame);
+    tick(300);
+    component.onYoutubeLoaded(resumedFrame.frame);
+    tick(750);
 
     const commands = resumedFrame.postMessage.calls.allArgs()
       .map(([message]) => JSON.parse(message as string));
@@ -139,12 +143,14 @@ describe('PlaybackComponent', () => {
       func: 'seekTo',
       args: [10, true],
     }));
+    expect(commands.filter((command) => command.func === 'playVideo').length).toBe(1);
   }));
 
   it('não reinicia canal quando a mesma programação sincroniza novamente', fakeAsync(() => {
     const configuration = channelProgramConfiguration(youtubeItem(1, 'VIDEO'));
     component.configuration = configuration;
     component.onYoutubeLoaded(youtubeFrame().frame);
+    tick(750);
 
     tick(5000);
     component.configuration = configuration;

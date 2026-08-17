@@ -57,6 +57,8 @@ export class PlaybackComponent implements OnDestroy {
   private activeVideo?: HTMLVideoElement;
   private activeYoutubeFrame?: HTMLIFrameElement;
   private youtubeCommandTimers: number[] = [];
+  private youtubeLoadTimer?: number;
+  private youtubePlaybackGeneration = 0;
   private channelProgramSignature: string | null = null;
   private readonly audioState: PlaybackAudioState = {
     muted: false,
@@ -221,27 +223,15 @@ export class PlaybackComponent implements OnDestroy {
   }
 
   onYoutubeLoaded(frame?: HTMLIFrameElement): void {
+    const loadGeneration = this.generation;
+    const resumeSeconds = this.currentYoutubeResumeSeconds();
     this.log('youtube loaded', {
       ...this.currentPlaybackSummary(),
-      resumeSeconds: this.currentYoutubeResumeSeconds()
+      resumeSeconds: resumeSeconds,
+      generation: loadGeneration
     });
     this.activeYoutubeFrame = frame;
-    this.requestYoutubePlayback(frame, this.currentYoutubeResumeSeconds());
-    this.revealMedia();
-    if (this.paused) {
-      this.pauseYoutube();
-      this.pausedMediaRemainingMs = Math.max(
-        1,
-        this.currentItem?.duracaoSegundos ?? DEFAULT_YOUTUBE_VIDEO_SECONDS
-      ) * 1000;
-      return;
-    }
-    if (this.isContinuousMain()) {
-      this.markMainStarted();
-      this.scheduleNextInterruption();
-      return;
-    }
-    this.scheduleExternalTimer();
+    this.scheduleYoutubeLoadHandling(frame, resumeSeconds, loadGeneration);
   }
 
   ngOnDestroy(): void {
@@ -249,6 +239,7 @@ export class PlaybackComponent implements OnDestroy {
     this.clearTransitionTimer();
     this.clearInterruptionTimer();
     this.clearYoutubeCommandTimers();
+    this.clearYoutubeLoadTimer();
     this.mediaChange.emit(undefined);
   }
 
@@ -320,6 +311,7 @@ export class PlaybackComponent implements OnDestroy {
   private setCurrent(item: PlayerItem | null, role: PlaybackRole = this.playbackRole): void {
     this.generation += 1;
     this.clearYoutubeCommandTimers();
+    this.clearYoutubeLoadTimer();
     this.activeVideo = undefined;
     this.activeYoutubeFrame = undefined;
     this.mediaVisible = false;
@@ -681,15 +673,71 @@ export class PlaybackComponent implements OnDestroy {
     });
   }
 
+  private scheduleYoutubeLoadHandling(
+    frame: HTMLIFrameElement | undefined,
+    resumeSeconds: number,
+    loadGeneration: number
+  ): void {
+    this.clearYoutubeLoadTimer();
+    this.youtubeLoadTimer = window.setTimeout(() => {
+      this.youtubeLoadTimer = undefined;
+      this.handleYoutubeReady(frame, resumeSeconds, loadGeneration);
+    }, YOUTUBE_LOAD_SETTLE_MS);
+  }
+
+  private handleYoutubeReady(
+    frame: HTMLIFrameElement | undefined,
+    resumeSeconds: number,
+    loadGeneration: number
+  ): void {
+    if (loadGeneration !== this.generation || this.currentItem?.midia.tipo !== 'FONTE_EXTERNA') {
+      this.log('youtube ready ignored because generation changed', {
+        loadGeneration,
+        currentGeneration: this.generation,
+        current: this.itemSummary(this.currentItem)
+      });
+      return;
+    }
+    if (this.youtubePlaybackGeneration === loadGeneration) {
+      this.log('youtube ready ignored because generation was already handled', {
+        generation: loadGeneration,
+        resumeSeconds
+      });
+      return;
+    }
+    this.youtubePlaybackGeneration = loadGeneration;
+    this.requestYoutubePlayback(frame, resumeSeconds);
+    this.revealMedia();
+    if (this.paused) {
+      this.pauseYoutube();
+      this.pausedMediaRemainingMs = Math.max(
+        1,
+        this.currentItem?.duracaoSegundos ?? DEFAULT_YOUTUBE_VIDEO_SECONDS
+      ) * 1000;
+      return;
+    }
+    if (this.isContinuousMain()) {
+      this.markMainStarted();
+      this.scheduleNextInterruption();
+      return;
+    }
+    this.scheduleExternalTimer();
+  }
+
   private requestYoutubePlayback(frame?: HTMLIFrameElement, seekSeconds = 0): void {
     const target = frame?.contentWindow;
     if (!target) {
       return;
     }
+    this.log('youtube playback requested', {
+      generation: this.generation,
+      seekSeconds,
+      withSeekRetries: seekSeconds > 0
+    });
     this.postYoutubePlaybackCommands(target, seekSeconds);
     if (seekSeconds > 0) {
-      this.scheduleYoutubeCommand(() => this.postYoutubePlaybackCommands(target, seekSeconds), 500);
-      this.scheduleYoutubeCommand(() => this.postYoutubePlaybackCommands(target, seekSeconds), 1500);
+      this.scheduleYoutubeCommand(() => this.postYoutubeSeekCommand(target, seekSeconds), 800);
+      this.scheduleYoutubeCommand(() => this.postYoutubeSeekCommand(target, seekSeconds), 1800);
     }
   }
 
@@ -753,10 +801,14 @@ export class PlaybackComponent implements OnDestroy {
 
   private postYoutubePlaybackCommands(target: Window, seekSeconds: number): void {
     if (seekSeconds > 0) {
-      target.postMessage(JSON.stringify({ event: 'command', func: 'seekTo', args: [seekSeconds, true] }), '*');
+      this.postYoutubeSeekCommand(target, seekSeconds);
     }
     target.postMessage(JSON.stringify({ event: 'command', func: 'playVideo', args: [] }), '*');
     target.postMessage(JSON.stringify({ event: 'command', func: 'unMute', args: [] }), '*');
+  }
+
+  private postYoutubeSeekCommand(target: Window, seekSeconds: number): void {
+    target.postMessage(JSON.stringify({ event: 'command', func: 'seekTo', args: [seekSeconds, true] }), '*');
   }
 
   private scheduleYoutubeCommand(command: () => void, delayMs: number): void {
@@ -770,6 +822,13 @@ export class PlaybackComponent implements OnDestroy {
   private clearYoutubeCommandTimers(): void {
     this.youtubeCommandTimers.forEach((timer) => window.clearTimeout(timer));
     this.youtubeCommandTimers = [];
+  }
+
+  private clearYoutubeLoadTimer(): void {
+    if (this.youtubeLoadTimer !== undefined) {
+      window.clearTimeout(this.youtubeLoadTimer);
+      this.youtubeLoadTimer = undefined;
+    }
   }
 
   private fadeVideoVolume(video: HTMLVideoElement, target: number, durationMs: number): void {
@@ -1006,6 +1065,7 @@ const DEFAULT_YOUTUBE_VIDEO_SECONDS = 3600;
 const MIN_MAIN_PLAY_MS = 10_000;
 const INTERRUPTION_COOLDOWN_MS = 10_000;
 const BLOCK_ANTICIPATION_SECONDS = 60;
+const YOUTUBE_LOAD_SETTLE_MS = 750;
 
 function nextOccurrence(value: string, now: Date): Date | null {
   const today = occurrenceToday(value, now);
