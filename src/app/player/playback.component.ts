@@ -57,6 +57,7 @@ export class PlaybackComponent implements OnDestroy {
   private activeVideo?: HTMLVideoElement;
   private activeYoutubeFrame?: HTMLIFrameElement;
   private youtubeCommandTimers: number[] = [];
+  private channelProgramSignature: string | null = null;
   private readonly audioState: PlaybackAudioState = {
     muted: false,
     volume: 1
@@ -70,12 +71,19 @@ export class PlaybackComponent implements OnDestroy {
   set configuration(value: PlayerConfiguration | null) {
     this.log('configuration received', this.configurationSummary(value));
     if (value?.programacao?.tipo === 'CANAL' && value.programacao.canal?.bases?.length) {
+      const signature = this.buildChannelProgramSignature(value);
+      if (signature && signature === this.channelProgramSignature && this.playbackMode === 'CANAL_CONTINUO') {
+        this.refreshChannelProgram(value.programacao.canal.bases, value.programacao.canal.blocos || []);
+        return;
+      }
+      this.channelProgramSignature = signature;
       this.applyChannelProgram(
         value.programacao.canal.bases,
         value.programacao.canal.blocos || []
       );
       return;
     }
+    this.channelProgramSignature = null;
     if (value?.programacao?.tipo === 'PLAYLIST') {
       this.continuousChannel = null;
       this.playbackMode = 'PLAYLIST';
@@ -471,6 +479,31 @@ export class PlaybackComponent implements OnDestroy {
     });
     this.mainItems = orderedBases;
     this.mainIndex = 0;
+  }
+
+  private refreshChannelProgram(bases: PlayerItem[], blocos: PlayerInterruption[]): void {
+    const orderedBases = [...bases].sort((first, second) => first.ordem - second.ordem);
+    this.mainItems = orderedBases;
+    const currentMainIndex = orderedBases.findIndex((item) => item.id === this.mainItem?.id);
+    this.mainIndex = currentMainIndex >= 0 ? currentMainIndex : this.mainIndex;
+    if (currentMainIndex >= 0) {
+      this.mainItem = orderedBases[currentMainIndex];
+    }
+    if (this.playbackRole === 'MAIN' && this.currentItem?.id === this.mainItem?.id) {
+      this.currentItem = this.mainItem;
+    }
+    this.continuousChannel = this.mainItem
+      ? {
+          fontePrincipal: this.mainItem,
+          interrupcoes: blocos
+        }
+      : null;
+    this.log('channel program refreshed without playback reset', {
+      bases: orderedBases.map((item) => this.itemSummary(item)),
+      blocks: blocos.map((interruption) => this.interruptionSummary(interruption)),
+      current: this.itemSummary(this.currentItem),
+      main: this.itemSummary(this.mainItem)
+    });
   }
 
   private isContinuousMain(): boolean {
@@ -870,6 +903,37 @@ export class PlaybackComponent implements OnDestroy {
           }
         : null
     };
+  }
+
+  private buildChannelProgramSignature(value: PlayerConfiguration): string | null {
+    const canal = value.programacao?.canal;
+    if (!value.programacao || !canal) {
+      return null;
+    }
+    return JSON.stringify({
+      telaId: value.tela.id,
+      versaoConfiguracao: value.tela.versaoConfiguracao,
+      programacaoId: value.programacao.id,
+      programacaoVersao: value.programacao.versao,
+      bases: canal.bases
+        .map((item) => ({ id: item.id, midiaId: item.midia.id, ordem: item.ordem }))
+        .sort((first, second) => first.ordem - second.ordem || first.id - second.id),
+      blocos: canal.blocos
+        .map((bloco) => ({
+          id: bloco.id,
+          ordem: bloco.ordem,
+          tipoAgendamento: bloco.tipoAgendamento,
+          intervaloSegundos: bloco.intervaloSegundos,
+          horarios: bloco.horarios,
+          prioridade: bloco.prioridade,
+          playlistId: bloco.playlist?.id,
+          playlistVersao: bloco.playlist?.versao,
+          itens: bloco.itens
+            .map((item) => ({ id: item.id, midiaId: item.midia.id, ordem: item.ordem }))
+            .sort((first, second) => first.ordem - second.ordem || first.id - second.id)
+        }))
+        .sort((first, second) => (first.ordem ?? 0) - (second.ordem ?? 0) || first.id - second.id)
+    });
   }
 
   private itemSummary(item: PlayerItem | null | undefined): Record<string, unknown> | null {

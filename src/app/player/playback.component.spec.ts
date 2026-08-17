@@ -141,6 +141,19 @@ describe('PlaybackComponent', () => {
     }));
   }));
 
+  it('não reinicia canal quando a mesma programação sincroniza novamente', fakeAsync(() => {
+    const configuration = channelProgramConfiguration(youtubeItem(1, 'VIDEO'));
+    component.configuration = configuration;
+    component.onYoutubeLoaded(youtubeFrame().frame);
+
+    tick(5000);
+    component.configuration = configuration;
+    expect(component.currentItem?.id).toBe(1);
+
+    tick(5000);
+    expect(component.currentItem?.id).toBe(2);
+  }));
+
   it('avança após erro e aplica atualização somente ao terminar o item atual', fakeAsync(() => {
     component.items = [item(1, 1, 'VIDEO', null), item(2, 2, 'IMAGEM', 1)];
     component.items = [item(3, 1, 'IMAGEM', 1)];
@@ -284,6 +297,55 @@ describe('PlaybackComponent', () => {
             itens: [item(2, 1, 'IMAGEM', 1)]
           }
         ]
+      }
+    };
+  }
+
+  function channelProgramConfiguration(main: PlayerItem = item(1, 1, 'IMAGEM', null)): PlayerConfiguration {
+    return {
+      alterada: true,
+      estado: 'CONTEUDO_DISPONIVEL',
+      modo: 'CANAL_CONTINUO',
+      tela: {
+        id: 1,
+        nome: 'TV',
+        orientacao: 'HORIZONTAL',
+        versaoConfiguracao: 4
+      },
+      playlist: {
+        id: 1,
+        nome: 'Principal',
+        orientacao: 'HORIZONTAL',
+        versao: 21
+      },
+      itens: [],
+      programacao: {
+        id: 4,
+        nome: 'Tv sala',
+        tipo: 'CANAL',
+        versao: 3,
+        playlist: null,
+        canal: {
+          bases: [main],
+          blocos: [
+            {
+              id: 6,
+              ordem: 0,
+              tipoAgendamento: 'INTERVALO',
+              intervaloSegundos: 1,
+              horarios: [],
+              prioridade: 0,
+              playlist: {
+                id: 3,
+                nome: 'Imagens grafica',
+                orientacao: 'HORIZONTAL',
+                versao: 41
+              },
+              itens: [item(2, 1, 'IMAGEM', 1), item(3, 2, 'IMAGEM', 1)]
+            }
+          ],
+          janelaAntecipacaoSegundos: 60
+        }
       }
     };
   }
