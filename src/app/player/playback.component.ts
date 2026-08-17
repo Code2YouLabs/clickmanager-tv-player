@@ -749,14 +749,13 @@ export class PlaybackComponent implements OnDestroy {
       return;
     }
     const seekEncodedInUrl = this.playbackRole === 'MAIN' && seekSeconds > 0;
-    const commandSeekSeconds = seekEncodedInUrl ? 0 : seekSeconds;
     this.log('youtube playback requested', {
       generation: this.generation,
       seekSeconds,
       seekEncodedInUrl,
-      withSeekCommand: commandSeekSeconds > 0
+      withSeekCommand: seekSeconds > 0
     });
-    this.postYoutubePlaybackCommands(target, commandSeekSeconds);
+    this.postYoutubePlaybackCommands(target, seekSeconds);
   }
 
   private pauseExecution(): void {

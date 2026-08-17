@@ -119,7 +119,7 @@ describe('PlaybackComponent', () => {
     expect(resumedVideo.currentTime).toBe(42);
   }));
 
-  it('retoma YouTube principal pela URL sem repetir seekTo após bloco comercial', fakeAsync(() => {
+  it('retoma YouTube principal com um seekTo após bloco comercial', fakeAsync(() => {
     const initialFrame = youtubeFrame();
     component.configuration = continuousConfiguration(youtubeItem(1, 'VIDEO'));
     component.onYoutubeLoaded(initialFrame.frame);
@@ -140,7 +140,8 @@ describe('PlaybackComponent', () => {
 
     const commands = resumedFrame.postMessage.calls.allArgs()
       .map(([message]) => JSON.parse(message as string));
-    expect(commands.some((command) => command.func === 'seekTo')).toBeFalse();
+    expect(commands.filter((command) => command.func === 'seekTo').length).toBe(1);
+    expect(commands.find((command) => command.func === 'seekTo')?.args).toEqual([10, true]);
     expect(commands.filter((command) => command.func === 'playVideo').length).toBe(1);
   }));
 
