@@ -181,6 +181,40 @@ export class PlayerFacadeService implements OnDestroy {
       ...response,
       itens: [...response.itens].sort((first, second) => first.ordem - second.ordem)
     };
+    console.info('[ClickTV Player]', 'configuration synchronized', {
+      alterada: normalized.alterada,
+      estado: normalized.estado,
+      modo: normalized.modo,
+      telaId: normalized.tela.id,
+      versaoConfiguracao: normalized.tela.versaoConfiguracao,
+      playlistId: normalized.playlist?.id,
+      playlistVersao: normalized.playlist?.versao,
+      itens: normalized.itens.length,
+      programacao: normalized.programacao ? {
+        id: normalized.programacao.id,
+        nome: normalized.programacao.nome,
+        tipo: normalized.programacao.tipo,
+        versao: normalized.programacao.versao,
+        bases: normalized.programacao.canal?.bases.length ?? 0,
+        blocos: normalized.programacao.canal?.blocos.map((bloco) => ({
+          id: bloco.id,
+          ordem: bloco.ordem,
+          playlistId: bloco.playlist?.id,
+          playlistVersao: bloco.playlist?.versao,
+          tipoAgendamento: bloco.tipoAgendamento,
+          intervaloSegundos: bloco.intervaloSegundos,
+          itens: bloco.itens.length,
+          midias: bloco.itens.map((item) => ({
+            itemId: item.id,
+            midiaId: item.midia.id,
+            nome: item.midia.nome,
+            tipo: item.midia.tipo,
+            hasUrl: Boolean(item.midia.url),
+            urlExpiraEm: item.midia.urlExpiraEm
+          }))
+        })) ?? []
+      } : null
+    });
     this.configuration.set(normalized);
     const hasPlayback = normalized.itens.length > 0
       || Boolean(normalized.canalContinuo?.fontePrincipal)
@@ -210,10 +244,20 @@ export class PlayerFacadeService implements OnDestroy {
   private urlsNeedRenewal(configuration: PlayerConfiguration): boolean {
     const threshold =
       Date.now() + Math.max(120_000, this.runtimeConfig.value.syncIntervalMs * 2);
-    return configuration.itens.some((item) => {
+    return this.allPlaybackItems(configuration).some((item) => {
       const expiration = item.midia.urlExpiraEm;
       return expiration !== null && new Date(expiration).getTime() <= threshold;
     });
+  }
+
+  private allPlaybackItems(configuration: PlayerConfiguration) {
+    return [
+      ...configuration.itens,
+      ...(configuration.canalContinuo?.fontePrincipal ? [configuration.canalContinuo.fontePrincipal] : []),
+      ...(configuration.canalContinuo?.interrupcoes.flatMap((interruption) => interruption.itens) ?? []),
+      ...(configuration.programacao?.canal?.bases ?? []),
+      ...(configuration.programacao?.canal?.blocos.flatMap((bloco) => bloco.itens) ?? [])
+    ];
   }
 
   private heartbeatPayload(): HeartbeatPayload {

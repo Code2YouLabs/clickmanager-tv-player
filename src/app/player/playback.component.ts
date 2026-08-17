@@ -68,6 +68,7 @@ export class PlaybackComponent implements OnDestroy {
 
   @Input()
   set configuration(value: PlayerConfiguration | null) {
+    this.log('configuration received', this.configurationSummary(value));
     if (value?.programacao?.tipo === 'CANAL' && value.programacao.canal?.bases?.length) {
       this.applyChannelProgram(
         value.programacao.canal.bases,
@@ -97,14 +98,23 @@ export class PlaybackComponent implements OnDestroy {
     const ordered = [...(value ?? [])].sort(
       (first, second) => first.ordem - second.ordem
     );
+    this.log('items input applied', {
+      count: ordered.length,
+      items: ordered.map((item) => this.itemSummary(item))
+    });
     if (this.currentItem) {
       this.pendingItems = ordered;
+      this.log('items queued while current item is playing', {
+        pendingCount: ordered.length,
+        current: this.itemSummary(this.currentItem)
+      });
       return;
     }
     this.applyItems(ordered);
   }
 
   onImageLoaded(): void {
+    this.log('image loaded', this.currentPlaybackSummary());
     this.revealMedia();
     this.clearMediaTimer();
     if (this.paused) {
@@ -121,6 +131,11 @@ export class PlaybackComponent implements OnDestroy {
   }
 
   onVideoReady(video: HTMLVideoElement): void {
+    this.log('video ready', {
+      ...this.currentPlaybackSummary(),
+      videoDuration: Number.isFinite(video.duration) ? video.duration : null,
+      resumeSeconds: this.mainResumeSeconds
+    });
     this.activeVideo = video;
     this.applyAudioState(video);
     this.revealMedia();
@@ -188,14 +203,20 @@ export class PlaybackComponent implements OnDestroy {
   }
 
   onVideoEnded(): void {
+    this.log('video ended', this.currentPlaybackSummary());
     this.startTransition();
   }
 
   onMediaError(): void {
+    this.warn('media error, advancing playback', this.currentPlaybackSummary());
     this.startTransition();
   }
 
   onYoutubeLoaded(frame?: HTMLIFrameElement): void {
+    this.log('youtube loaded', {
+      ...this.currentPlaybackSummary(),
+      resumeSeconds: this.currentYoutubeResumeSeconds()
+    });
     this.activeYoutubeFrame = frame;
     this.requestYoutubePlayback(frame, this.currentYoutubeResumeSeconds());
     this.revealMedia();
@@ -225,9 +246,15 @@ export class PlaybackComponent implements OnDestroy {
 
   private startTransition(): void {
     if (this.transitionInProgress || this.paused) {
+      this.log('transition ignored', {
+        transitionInProgress: this.transitionInProgress,
+        paused: this.paused,
+        current: this.itemSummary(this.currentItem)
+      });
       return;
     }
 
+    this.log('transition started', this.currentPlaybackSummary());
     this.clearMediaTimer();
     this.transitionInProgress = true;
     this.mediaVisible = false;
@@ -243,6 +270,12 @@ export class PlaybackComponent implements OnDestroy {
   }
 
   private advance(): void {
+    this.log('advance requested', {
+      role: this.playbackRole,
+      currentIndex: this.currentIndex,
+      activeCount: this.activeItems.length,
+      current: this.itemSummary(this.currentItem)
+    });
     if (this.playbackRole === 'INTERRUPTION'
         && this.currentIndex >= this.activeItems.length - 1) {
       this.resumeMain();
@@ -267,6 +300,10 @@ export class PlaybackComponent implements OnDestroy {
   }
 
   private applyItems(items: PlayerItem[]): void {
+    this.log('playlist applied', {
+      count: items.length,
+      items: items.map((item) => this.itemSummary(item))
+    });
     this.activeItems = items;
     this.currentIndex = 0;
     this.setCurrent(items[0] ?? null);
@@ -284,6 +321,16 @@ export class PlaybackComponent implements OnDestroy {
     this.youtubeUrl = item?.midia.tipo === 'FONTE_EXTERNA'
       ? this.sanitizeYoutubeUrl(this.buildYoutubeUrl(item))
       : null;
+    this.log('current item set', {
+      role,
+      generation: this.generation,
+      item: this.itemSummary(item),
+      hasMediaUrl: Boolean(this.mediaUrl),
+      hasYoutubeUrl: Boolean(this.youtubeUrl),
+      mainResumeSeconds: this.mainResumeSeconds,
+      mainIndex: this.mainIndex,
+      activeCount: this.activeItems.length
+    });
     this.mediaChange.emit(item?.midia.id);
     if (item?.midia.tipo === 'FONTE_EXTERNA' && !navigator.onLine) {
       this.scheduleMediaTimer(1000);
@@ -339,9 +386,15 @@ export class PlaybackComponent implements OnDestroy {
     this.clearMediaTimer();
     if (this.paused) {
       this.pausedMediaRemainingMs = delayMs;
+      this.log('media timer paused', { delayMs, current: this.itemSummary(this.currentItem) });
       return;
     }
     this.mediaTimerDueAt = Date.now() + delayMs;
+    this.log('media timer scheduled', {
+      delayMs,
+      dueAt: new Date(this.mediaTimerDueAt).toISOString(),
+      current: this.itemSummary(this.currentItem)
+    });
     this.mediaTimer = window.setTimeout(() => this.startTransition(), delayMs);
   }
 
@@ -383,6 +436,10 @@ export class PlaybackComponent implements OnDestroy {
   }
 
   private applyContinuousChannel(channel: PlayerContinuousChannel): void {
+    this.log('continuous channel applied', {
+      main: this.itemSummary(channel.fontePrincipal),
+      interruptions: channel.interrupcoes.map((interruption) => this.interruptionSummary(interruption))
+    });
     this.clearMediaTimer();
     this.clearTransitionTimer();
     this.clearInterruptionTimer();
@@ -404,6 +461,10 @@ export class PlaybackComponent implements OnDestroy {
 
   private applyChannelProgram(bases: PlayerItem[], blocos: PlayerInterruption[]): void {
     const orderedBases = [...bases].sort((first, second) => first.ordem - second.ordem);
+    this.log('channel program applied', {
+      bases: orderedBases.map((item) => this.itemSummary(item)),
+      blocks: blocos.map((interruption) => this.interruptionSummary(interruption))
+    });
     this.applyContinuousChannel({
       fontePrincipal: orderedBases[0],
       interrupcoes: blocos
@@ -427,17 +488,31 @@ export class PlaybackComponent implements OnDestroy {
   private scheduleNextInterruption(): void {
     this.clearInterruptionTimer();
     if (!this.continuousChannel?.interrupcoes?.length) {
+      this.log('no interruptions to schedule');
       return;
     }
     const candidate = this.nextInterruptionDelay();
     if (!candidate) {
+      this.warn('no interruption candidate found', {
+        interruptions: this.continuousChannel.interrupcoes.map((interruption) => this.interruptionSummary(interruption)),
+        intervalQueue: this.intervalInterruptionQueue().map((interruption) => interruption.id)
+      });
       return;
     }
+    this.log('next interruption selected', {
+      delayMs: candidate.delayMs,
+      dueAt: new Date(Date.now() + candidate.delayMs).toISOString(),
+      interruption: this.interruptionSummary(candidate.interruption)
+    });
     this.scheduleInterruptionTimer(candidate.delayMs, candidate.interruption);
   }
 
   private nextInterruptionDelay(): InterruptionCandidate | null {
     const now = new Date();
+    const all = this.continuousChannel?.interrupcoes ?? [];
+    all
+      .filter((item) => !item.itens?.length)
+      .forEach((interruption) => this.warn('interruption ignored because it has no items', this.interruptionSummary(interruption)));
     const candidates = this.continuousChannel?.interrupcoes
       .filter((item) => item.itens?.length)
       .map((interruption) => ({
@@ -461,6 +536,11 @@ export class PlaybackComponent implements OnDestroy {
   ): number | null {
     if (interruption.tipoAgendamento === 'INTERVALO') {
       if (!this.isNextIntervalInterruption(interruption)) {
+        this.log('interval interruption waiting queue turn', {
+          interruption: this.interruptionSummary(interruption),
+          queue: this.intervalInterruptionQueue().map((item) => item.id),
+          intervalInterruptionIndex: this.intervalInterruptionIndex
+        });
         return null;
       }
       const intervalo = Math.max(1, interruption.intervaloSegundos ?? 0) * 1000;
@@ -476,12 +556,24 @@ export class PlaybackComponent implements OnDestroy {
 
   private playInterruption(interruption: PlayerInterruption): void {
     if (this.paused) {
+      this.log('interruption ignored because playback is paused', this.interruptionSummary(interruption));
       return;
     }
     if (Date.now() - this.lastInterruptionEndedAt < INTERRUPTION_COOLDOWN_MS) {
+      this.warn('interruption skipped by cooldown', {
+        cooldownMs: INTERRUPTION_COOLDOWN_MS,
+        sinceLastEndMs: Date.now() - this.lastInterruptionEndedAt,
+        interruption: this.interruptionSummary(interruption)
+      });
       this.scheduleNextInterruption();
       return;
     }
+    this.log('interruption starting', {
+      interruption: this.interruptionSummary(interruption),
+      currentMain: this.itemSummary(this.mainItem),
+      currentPlayback: this.itemSummary(this.currentItem),
+      mainResumeSeconds: this.mainResumeSeconds
+    });
     this.playbackState = 'PAUSING_MAIN';
     this.pauseMain();
     this.playbackState = 'PLAYING_INTERRUPTION';
@@ -497,10 +589,21 @@ export class PlaybackComponent implements OnDestroy {
       ? this.activeVideo.currentTime
       : (Date.now() - this.lastMainResumeAt) / 1000;
     this.mainResumeSeconds = Math.max(0, this.mainResumeSeconds + elapsed);
+    this.log('main paused', {
+      elapsed,
+      mainResumeSeconds: this.mainResumeSeconds,
+      main: this.itemSummary(this.mainItem),
+      activeVideo: Boolean(this.activeVideo)
+    });
     this.activeVideo?.pause();
   }
 
   private resumeMain(): void {
+    this.log('main resume requested', {
+      main: this.itemSummary(this.mainItem),
+      mainResumeSeconds: this.mainResumeSeconds,
+      advanceBaseAfterBreak: this.advanceBaseAfterBreak
+    });
     this.playbackState = 'RESUMING_MAIN';
     this.clearMediaTimer();
     this.lastInterruptionEndedAt = Date.now();
@@ -517,6 +620,10 @@ export class PlaybackComponent implements OnDestroy {
   private advanceMainAfterNaturalEnd(): void {
     const candidate = this.nextInterruptionDelay();
     if (candidate && candidate.delayMs <= BLOCK_ANTICIPATION_SECONDS * 1000) {
+      this.log('natural end anticipates interruption instead of next base', {
+        delayMs: candidate.delayMs,
+        interruption: this.interruptionSummary(candidate.interruption)
+      });
       this.advanceBaseAfterBreak = true;
       this.playInterruption(candidate.interruption);
       return;
@@ -535,6 +642,10 @@ export class PlaybackComponent implements OnDestroy {
     this.mainIndex = (this.mainIndex + 1) % this.mainItems.length;
     this.mainItem = this.mainItems[this.mainIndex];
     this.mainResumeSeconds = 0;
+    this.log('main index advanced', {
+      mainIndex: this.mainIndex,
+      main: this.itemSummary(this.mainItem)
+    });
   }
 
   private requestYoutubePlayback(frame?: HTMLIFrameElement, seekSeconds = 0): void {
@@ -681,6 +792,13 @@ export class PlaybackComponent implements OnDestroy {
     }
     const effectiveDelay = enforceMinimum ? Math.max(delayMs, MIN_MAIN_PLAY_MS) : delayMs;
     this.interruptionTimerDueAt = Date.now() + effectiveDelay;
+    this.log('interruption timer scheduled', {
+      requestedDelayMs: delayMs,
+      effectiveDelayMs: effectiveDelay,
+      enforceMinimum,
+      dueAt: new Date(this.interruptionTimerDueAt).toISOString(),
+      interruption: this.interruptionSummary(targetInterruption)
+    });
     this.interruptionTimer = window.setTimeout(
       () => this.playInterruption(targetInterruption),
       effectiveDelay
@@ -714,6 +832,87 @@ export class PlaybackComponent implements OnDestroy {
     }
     const index = queue.findIndex((item) => item.id === interruption.id);
     this.intervalInterruptionIndex = index >= 0 ? (index + 1) % queue.length : this.intervalInterruptionIndex;
+    this.log('interval interruption queue advanced', {
+      executed: interruption.id,
+      nextIndex: this.intervalInterruptionIndex,
+      queue: queue.map((item) => item.id)
+    });
+  }
+
+  private currentPlaybackSummary(): Record<string, unknown> {
+    return {
+      mode: this.playbackMode,
+      role: this.playbackRole,
+      state: this.playbackState,
+      currentIndex: this.currentIndex,
+      current: this.itemSummary(this.currentItem),
+      main: this.itemSummary(this.mainItem),
+      mainResumeSeconds: this.mainResumeSeconds
+    };
+  }
+
+  private configurationSummary(value: PlayerConfiguration | null): Record<string, unknown> {
+    return {
+      estado: value?.estado,
+      modo: value?.modo,
+      telaId: value?.tela?.id,
+      versaoConfiguracao: value?.tela?.versaoConfiguracao,
+      playlist: value?.playlist ? { id: value.playlist.id, versao: value.playlist.versao } : null,
+      itens: value?.itens?.map((item) => this.itemSummary(item)) ?? [],
+      programacao: value?.programacao
+        ? {
+            id: value.programacao.id,
+            nome: value.programacao.nome,
+            tipo: value.programacao.tipo,
+            versao: value.programacao.versao,
+            bases: value.programacao.canal?.bases.map((item) => this.itemSummary(item)) ?? [],
+            blocos: value.programacao.canal?.blocos.map((interruption) => this.interruptionSummary(interruption)) ?? []
+          }
+        : null
+    };
+  }
+
+  private itemSummary(item: PlayerItem | null | undefined): Record<string, unknown> | null {
+    if (!item) {
+      return null;
+    }
+    return {
+      itemId: item.id,
+      ordem: item.ordem,
+      duracaoSegundos: item.duracaoSegundos,
+      midiaId: item.midia.id,
+      nome: item.midia.nome,
+      tipo: item.midia.tipo,
+      provedor: item.midia.provedor,
+      tipoConteudo: item.midia.tipoConteudo,
+      hasUrl: Boolean(item.midia.url),
+      urlExpiraEm: item.midia.urlExpiraEm
+    };
+  }
+
+  private interruptionSummary(interruption: PlayerInterruption): Record<string, unknown> {
+    return {
+      id: interruption.id,
+      ordem: interruption.ordem,
+      tipoAgendamento: interruption.tipoAgendamento,
+      intervaloSegundos: interruption.intervaloSegundos,
+      prioridade: interruption.prioridade,
+      playlist: interruption.playlist ? {
+        id: interruption.playlist.id,
+        nome: interruption.playlist.nome,
+        versao: interruption.playlist.versao
+      } : null,
+      itemCount: interruption.itens?.length ?? 0,
+      itens: (interruption.itens ?? []).map((item) => this.itemSummary(item))
+    };
+  }
+
+  private log(message: string, payload?: unknown): void {
+    console.info('[ClickTV Player]', message, payload ?? '');
+  }
+
+  private warn(message: string, payload?: unknown): void {
+    console.warn('[ClickTV Player]', message, payload ?? '');
   }
 }
 
