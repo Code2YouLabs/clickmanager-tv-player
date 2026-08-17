@@ -234,6 +234,24 @@ export class PlaybackComponent implements OnDestroy {
     this.scheduleYoutubeLoadHandling(frame, resumeSeconds, loadGeneration);
   }
 
+  @HostListener('window:message', ['$event'])
+  onYoutubeMessage(event: MessageEvent): void {
+    if (event.source !== this.activeYoutubeFrame?.contentWindow) {
+      return;
+    }
+    if (this.playbackRole !== 'MAIN' || this.currentItem?.midia.tipo !== 'FONTE_EXTERNA') {
+      return;
+    }
+    const payload = this.parseYoutubeMessage(event.data);
+    if (!payload || payload.event !== 'onStateChange') {
+      return;
+    }
+    if (payload.info === YOUTUBE_PLAYER_STATE_ENDED) {
+      this.log('youtube ended', this.currentPlaybackSummary());
+      this.startTransition();
+    }
+  }
+
   ngOnDestroy(): void {
     this.clearMediaTimer();
     this.clearTransitionTimer();
@@ -598,11 +616,10 @@ export class PlaybackComponent implements OnDestroy {
       currentMain: this.itemSummary(this.mainItem),
       currentPlayback: this.itemSummary(this.currentItem),
       mainResumeSeconds: this.mainResumeSeconds,
-      willAdvanceBaseAfterBreak: this.advanceBaseAfterBreak || this.mainItems.length > 1
+      advanceBaseAfterBreak: this.advanceBaseAfterBreak
     });
     this.playbackState = 'PAUSING_MAIN';
     this.pauseMain();
-    this.advanceBaseAfterBreak = this.advanceBaseAfterBreak || this.mainItems.length > 1;
     this.playbackState = 'PLAYING_INTERRUPTION';
     this.activeItems = [...interruption.itens].sort((first, second) => first.ordem - second.ordem);
     this.currentIndex = 0;
@@ -801,6 +818,7 @@ export class PlaybackComponent implements OnDestroy {
   }
 
   private postYoutubePlaybackCommands(target: Window, seekSeconds: number): void {
+    target.postMessage(JSON.stringify({ event: 'command', func: 'addEventListener', args: ['onStateChange'] }), '*');
     if (seekSeconds > 0) {
       this.postYoutubeSeekCommand(target, seekSeconds);
     }
@@ -810,6 +828,24 @@ export class PlaybackComponent implements OnDestroy {
 
   private postYoutubeSeekCommand(target: Window, seekSeconds: number): void {
     target.postMessage(JSON.stringify({ event: 'command', func: 'seekTo', args: [seekSeconds, true] }), '*');
+  }
+
+  private parseYoutubeMessage(data: unknown): YoutubePlayerMessage | null {
+    if (typeof data !== 'string') {
+      return null;
+    }
+    try {
+      const payload = JSON.parse(data) as Partial<YoutubePlayerMessage>;
+      if (payload.event !== 'onStateChange' || typeof payload.info !== 'number') {
+        return null;
+      }
+      return {
+        event: payload.event,
+        info: payload.info
+      };
+    } catch {
+      return null;
+    }
   }
 
   private scheduleYoutubeCommand(command: () => void, delayMs: number): void {
@@ -1060,6 +1096,11 @@ interface InterruptionCandidate {
   delayMs: number;
 }
 
+interface YoutubePlayerMessage {
+  event: 'onStateChange';
+  info: number;
+}
+
 const TRANSITION_DURATION_MS = 500;
 const SEEK_SECONDS = 10;
 const DEFAULT_YOUTUBE_VIDEO_SECONDS = 3600;
@@ -1067,6 +1108,7 @@ const MIN_MAIN_PLAY_MS = 10_000;
 const INTERRUPTION_COOLDOWN_MS = 10_000;
 const BLOCK_ANTICIPATION_SECONDS = 60;
 const YOUTUBE_LOAD_SETTLE_MS = 750;
+const YOUTUBE_PLAYER_STATE_ENDED = 0;
 
 function nextOccurrence(value: string, now: Date): Date | null {
   const today = occurrenceToday(value, now);

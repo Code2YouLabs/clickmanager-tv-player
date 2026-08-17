@@ -6,6 +6,8 @@ describe('PlaybackComponent', () => {
   let component: PlaybackComponent;
 
   beforeEach(() => {
+    spyOn(console, 'info');
+    spyOn(console, 'warn');
     component = new PlaybackComponent();
   });
 
@@ -156,7 +158,7 @@ describe('PlaybackComponent', () => {
     expect(component.currentItem?.id).toBe(2);
   }));
 
-  it('avança para o próximo vídeo base após bloco comercial quando há múltiplas bases', fakeAsync(() => {
+  it('retoma o mesmo vídeo base após bloco comercial quando há múltiplas bases', fakeAsync(() => {
     const firstBase = { ...youtubeItem(1, 'VIDEO'), ordem: 1 };
     const secondBase = { ...youtubeItem(4, 'VIDEO'), ordem: 2 };
     const configuration = channelProgramConfiguration([firstBase, secondBase]);
@@ -173,6 +175,29 @@ describe('PlaybackComponent', () => {
 
     component.onImageLoaded();
     tick(1500);
+    expect(component.currentItem?.id).toBe(1);
+    expect(String(component.youtubeUrl)).toContain('start=10');
+  }));
+
+  it('avança para o próximo vídeo base quando o YouTube principal termina', fakeAsync(() => {
+    const firstFrame = youtubeFrame();
+    const firstBase = { ...youtubeItem(1, 'VIDEO'), ordem: 1 };
+    const secondBase = { ...youtubeItem(4, 'VIDEO'), ordem: 2 };
+    const configuration = channelProgramConfiguration([firstBase, secondBase], 120);
+    component.configuration = configuration;
+    component.onYoutubeLoaded(firstFrame.frame);
+    tick(750);
+
+    const endedMessage = new MessageEvent('message', {
+      data: JSON.stringify({ event: 'onStateChange', info: 0 })
+    });
+    Object.defineProperty(endedMessage, 'source', {
+      value: firstFrame.frame.contentWindow,
+      configurable: true
+    });
+    component.onYoutubeMessage(endedMessage);
+    tick(500);
+
     expect(component.currentItem?.id).toBe(4);
     expect(String(component.youtubeUrl)).not.toContain('start=');
   }));
@@ -324,7 +349,10 @@ describe('PlaybackComponent', () => {
     };
   }
 
-  function channelProgramConfiguration(main: PlayerItem | PlayerItem[] = item(1, 1, 'IMAGEM', null)): PlayerConfiguration {
+  function channelProgramConfiguration(
+    main: PlayerItem | PlayerItem[] = item(1, 1, 'IMAGEM', null),
+    intervaloSegundos = 1
+  ): PlayerConfiguration {
     const bases = Array.isArray(main) ? main : [main];
     return {
       alterada: true,
@@ -356,7 +384,7 @@ describe('PlaybackComponent', () => {
               id: 6,
               ordem: 0,
               tipoAgendamento: 'INTERVALO',
-              intervaloSegundos: 1,
+              intervaloSegundos,
               horarios: [],
               prioridade: 0,
               playlist: {
