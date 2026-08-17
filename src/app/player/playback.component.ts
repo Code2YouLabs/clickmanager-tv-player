@@ -243,13 +243,10 @@ export class PlaybackComponent implements OnDestroy {
       return;
     }
     const payload = this.parseYoutubeMessage(event.data);
-    if (!payload || payload.event !== 'onStateChange') {
+    if (!payload) {
       return;
     }
-    if (payload.info === YOUTUBE_PLAYER_STATE_ENDED) {
-      this.log('youtube ended', this.currentPlaybackSummary());
-      this.startTransition();
-    }
+    this.handleYoutubePlaybackMessage(payload);
   }
 
   ngOnDestroy(): void {
@@ -424,7 +421,8 @@ export class PlaybackComponent implements OnDestroy {
     const start = this.playbackRole === 'MAIN' && this.mainResumeSeconds > 0
       ? `&start=${Math.floor(this.mainResumeSeconds)}`
       : '';
-    const params = `autoplay=1&playsinline=1&rel=0&controls=0&modestbranding=1&enablejsapi=1${start}`;
+    const autoplay = this.playbackRole === 'MAIN' && this.mainResumeSeconds > 0 ? 0 : 1;
+    const params = `autoplay=${autoplay}&playsinline=1&rel=0&controls=0&modestbranding=1&enablejsapi=1${start}`;
     if (item.midia.tipoConteudo === 'PLAYLIST') {
       return `https://www.youtube.com/embed/videoseries?list=${encodeURIComponent(id)}&${params}`;
     }
@@ -834,17 +832,63 @@ export class PlaybackComponent implements OnDestroy {
       return null;
     }
     try {
-      const payload = JSON.parse(data) as Partial<YoutubePlayerMessage>;
-      if (payload.event !== 'onStateChange' || typeof payload.info !== 'number') {
-        return null;
+      const payload = JSON.parse(data) as { event?: unknown; info?: unknown };
+      if (payload.event === 'onStateChange' && typeof payload.info === 'number') {
+        return {
+          event: payload.event,
+          info: payload.info
+        };
       }
-      return {
-        event: payload.event,
-        info: payload.info
-      };
+      if (payload.event === 'infoDelivery' && isYoutubeInfoDelivery(payload.info)) {
+        return {
+          event: payload.event,
+          info: payload.info
+        };
+      }
+      return null;
     } catch {
       return null;
     }
+  }
+
+  private youtubePlayerState(payload: YoutubePlayerMessage): number | null {
+    if (payload.event === 'onStateChange') {
+      return payload.info;
+    }
+    return typeof payload.info.playerState === 'number'
+      ? payload.info.playerState
+      : null;
+  }
+
+  private isYoutubeNearNaturalEnd(payload: YoutubePlayerMessage): boolean {
+    if (payload.event !== 'infoDelivery') {
+      return false;
+    }
+    const duration = payload.info.duration;
+    const currentTime = payload.info.currentTime;
+    if (typeof duration !== 'number' || typeof currentTime !== 'number') {
+      return false;
+    }
+    if (!Number.isFinite(duration) || duration <= 0 || !Number.isFinite(currentTime)) {
+      return false;
+    }
+    return currentTime >= Math.max(0, duration - YOUTUBE_END_TOLERANCE_SECONDS);
+  }
+
+  private shouldAdvanceFromYoutubeMessage(payload: YoutubePlayerMessage): boolean {
+    const playerState = this.youtubePlayerState(payload);
+    return playerState === YOUTUBE_PLAYER_STATE_ENDED || this.isYoutubeNearNaturalEnd(payload);
+  }
+
+  private handleYoutubePlaybackMessage(payload: YoutubePlayerMessage): void {
+    if (!this.shouldAdvanceFromYoutubeMessage(payload)) {
+      return;
+    }
+    this.log('youtube ended', {
+      ...this.currentPlaybackSummary(),
+      event: payload.event
+    });
+    this.startTransition();
   }
 
   private scheduleYoutubeCommand(command: () => void, delayMs: number): void {
@@ -1095,9 +1139,22 @@ interface InterruptionCandidate {
   delayMs: number;
 }
 
-interface YoutubePlayerMessage {
+type YoutubePlayerMessage = YoutubeStateChangeMessage | YoutubeInfoDeliveryMessage;
+
+interface YoutubeStateChangeMessage {
   event: 'onStateChange';
   info: number;
+}
+
+interface YoutubeInfoDeliveryMessage {
+  event: 'infoDelivery';
+  info: YoutubeInfoDelivery;
+}
+
+interface YoutubeInfoDelivery {
+  playerState?: number;
+  currentTime?: number;
+  duration?: number;
 }
 
 const TRANSITION_DURATION_MS = 500;
@@ -1108,6 +1165,7 @@ const INTERRUPTION_COOLDOWN_MS = 10_000;
 const BLOCK_ANTICIPATION_SECONDS = 60;
 const YOUTUBE_LOAD_SETTLE_MS = 750;
 const YOUTUBE_PLAYER_STATE_ENDED = 0;
+const YOUTUBE_END_TOLERANCE_SECONDS = 0.5;
 
 function nextOccurrence(value: string, now: Date): Date | null {
   const today = occurrenceToday(value, now);
@@ -1132,4 +1190,8 @@ function occurrenceToday(value: string, now: Date): Date | null {
 
 function executionKey(id: number, date: Date): string {
   return `clicktv.continuous.executed.${id}.${date.toISOString().slice(0, 10)}.${date.toTimeString().slice(0, 5)}`;
+}
+
+function isYoutubeInfoDelivery(value: unknown): value is YoutubeInfoDelivery {
+  return typeof value === 'object' && value !== null;
 }

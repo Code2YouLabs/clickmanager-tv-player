@@ -131,6 +131,7 @@ describe('PlaybackComponent', () => {
     tick(1500);
     expect(component.currentItem?.id).toBe(1);
     expect(String(component.youtubeUrl)).toContain('start=10');
+    expect(String(component.youtubeUrl)).toContain('autoplay=0');
 
     const resumedFrame = youtubeFrame();
     component.onYoutubeLoaded(resumedFrame.frame);
@@ -191,6 +192,29 @@ describe('PlaybackComponent', () => {
 
     const endedMessage = new MessageEvent('message', {
       data: JSON.stringify({ event: 'onStateChange', info: 0 })
+    });
+    Object.defineProperty(endedMessage, 'source', {
+      value: firstFrame.frame.contentWindow,
+      configurable: true
+    });
+    component.onYoutubeMessage(endedMessage);
+    tick(500);
+
+    expect(component.currentItem?.id).toBe(4);
+    expect(String(component.youtubeUrl)).not.toContain('start=');
+  }));
+
+  it('avança para o próximo vídeo base quando o YouTube envia infoDelivery finalizado', fakeAsync(() => {
+    const firstFrame = youtubeFrame();
+    const firstBase = { ...youtubeItem(1, 'VIDEO'), ordem: 1 };
+    const secondBase = { ...youtubeItem(4, 'VIDEO'), ordem: 2 };
+    const configuration = channelProgramConfiguration([firstBase, secondBase], 120);
+    component.configuration = configuration;
+    component.onYoutubeLoaded(firstFrame.frame);
+    tick(750);
+
+    const endedMessage = new MessageEvent('message', {
+      data: JSON.stringify({ event: 'infoDelivery', info: { playerState: 0 } })
     });
     Object.defineProperty(endedMessage, 'source', {
       value: firstFrame.frame.contentWindow,
