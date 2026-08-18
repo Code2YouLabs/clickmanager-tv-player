@@ -100,6 +100,35 @@ export interface PlayerInterruption {
   itens: PlayerItem[];
 }
 
+export type PlayerExecutionTargetType = 'MIDIA' | 'PLAYLIST' | 'PROGRAMACAO' | 'GRADE';
+
+export interface PlayerGradeItem {
+  id: number;
+  horarioInicio: string;
+  tipoReferencia: 'PLAYLIST' | 'PROGRAMACAO';
+  referenciaId: number;
+  playlist: PlayerPlaylist | null;
+  programacao: PlayerProgram | null;
+  itens: PlayerItem[];
+}
+
+export interface PlayerGrade {
+  id: number;
+  nome: string;
+  versao: number;
+  itens: PlayerGradeItem[];
+}
+
+export interface PlayerExecutionPlan {
+  tipoAlvo: PlayerExecutionTargetType;
+  alvoId: number;
+  midia: PlayerMedia | null;
+  playlist: PlayerPlaylist | null;
+  programacao: PlayerProgram | null;
+  grade: PlayerGrade | null;
+  itens: PlayerItem[];
+}
+
 export interface PlayerConfiguration {
   alterada: boolean;
   estado: 'CONTEUDO_DISPONIVEL' | 'SEM_CONTEUDO';
@@ -109,6 +138,7 @@ export interface PlayerConfiguration {
   itens: PlayerItem[];
   canalContinuo?: PlayerContinuousChannel | null;
   programacao?: PlayerProgram | null;
+  executionPlan?: PlayerExecutionPlan | null;
 }
 
 export interface HeartbeatPayload {

@@ -99,6 +99,66 @@ describe('PlaybackComponent', () => {
     expect(component.currentItem?.id).toBe(2);
   }));
 
+  it('pause global preserva os 25 segundos restantes mesmo após pausa longa', fakeAsync(() => {
+    component.configuration = channelProgramConfiguration(item(1, 1, 'IMAGEM', null), 30);
+    component.onImageLoaded();
+
+    tick(5000);
+    component.onRemoteKeyDown(new KeyboardEvent('keydown', { key: 'MediaPause' }));
+    tick(20 * 60 * 1000);
+    expect(component.currentItem?.id).toBe(1);
+
+    component.onRemoteKeyDown(new KeyboardEvent('keydown', { key: 'MediaPlay' }));
+    tick(24_999);
+    expect(component.currentItem?.id).toBe(1);
+    tick(1);
+    expect(component.currentItem?.id).toBe(2);
+  }));
+
+  it('antecipa bloco próximo e não repete no horário original', fakeAsync(() => {
+    const firstBase = { ...item(1, 1, 'VIDEO', null), ordem: 1 };
+    const secondBase = { ...item(4, 2, 'IMAGEM', null), ordem: 2 };
+    component.configuration = channelProgramConfiguration([firstBase, secondBase], 30);
+    component.onVideoReady(document.createElement('video'));
+
+    tick(1000);
+    component.onVideoEnded();
+    tick(500);
+    expect(component.currentItem?.id).toBe(2);
+
+    component.onImageLoaded();
+    tick(1500);
+    expect(component.currentItem?.id).toBe(3);
+
+    component.onImageLoaded();
+    tick(1500);
+    expect(component.currentItem?.id).toBe(4);
+
+    component.onImageLoaded();
+    tick(29_999);
+    expect(component.currentItem?.id).toBe(4);
+    tick(1);
+    expect(component.currentItem?.id).toBe(2);
+  }));
+
+  it('comandos globais NEXT, PREVIOUS e RESTART operam na execução', fakeAsync(() => {
+    component.items = [item(1, 1, 'IMAGEM', 10), item(2, 2, 'IMAGEM', 10)];
+
+    component.onRemoteKeyDown(new KeyboardEvent('keydown', { key: 'MediaTrackNext' }));
+    expect(component.currentItem?.id).toBe(2);
+
+    component.onRemoteKeyDown(new KeyboardEvent('keydown', { key: 'MediaTrackPrevious' }));
+    expect(component.currentItem?.id).toBe(1);
+
+    component.onImageLoaded();
+    tick(5000);
+    component.onRemoteKeyDown(new KeyboardEvent('keydown', { key: 'Home' }));
+    tick(9999);
+    expect(component.currentItem?.id).toBe(1);
+    tick(501);
+    expect(component.currentItem?.id).toBe(2);
+  }));
+
   it('retoma vídeo principal no ponto anterior após bloco comercial', fakeAsync(() => {
     const mainVideo = document.createElement('video');
     spyOn(mainVideo, 'play').and.returnValue(Promise.resolve());
