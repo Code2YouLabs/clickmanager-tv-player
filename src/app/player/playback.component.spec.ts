@@ -311,6 +311,26 @@ describe('PlaybackComponent', () => {
     expect(String(component.youtubeUrl)).not.toContain('start=');
   }));
 
+  it('trata YouTube pausado no último frame como ENDED da timeline', fakeAsync(() => {
+    const firstFrame = youtubeFrame();
+    const firstBase = { ...youtubeItem(1, 'VIDEO'), ordem: 1 };
+    const secondBase = { ...youtubeItem(4, 'VIDEO'), ordem: 2 };
+    component.configuration = channelProgramConfiguration([firstBase, secondBase], 120);
+    component.onYoutubeLoaded(firstFrame.frame);
+    tick(750);
+
+    youtubeMessage(component, firstFrame.frame, {
+      event: 'infoDelivery',
+      info: { playerState: 2, currentTime: 99.8, duration: 100 }
+    });
+    tick(500);
+
+    expect(component.currentItem?.id).toBe(4);
+    const commands = firstFrame.postMessage.calls.allArgs()
+      .map(([message]) => JSON.parse(message as string));
+    expect(commands.filter((command) => command.func === 'playVideo').length).toBe(1);
+  }));
+
   it('YouTube ENDED é propagado imediatamente para a PlaybackExecution', fakeAsync(() => {
     const firstFrame = youtubeFrame();
     const firstBase = { ...youtubeItem(1, 'VIDEO'), ordem: 1 };

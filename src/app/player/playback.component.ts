@@ -123,6 +123,27 @@ export class PlaybackComponent implements OnDestroy {
       youtubeState: this.youtubeState(payload),
       currentTime: this.youtubeCurrentTime(payload)
     });
+    if (this.shouldAdvanceFromYoutubeMessage(payload)) {
+      this.log('youtube ended received', {
+        role,
+        generation: this.generationForRole(role),
+        sourceId: item.id,
+        youtubeState: this.youtubeState(payload),
+        currentTime: this.youtubeCurrentTime(payload)
+      });
+      this.log('renderer ended forwarded', {
+        role,
+        generation: this.generationForRole(role),
+        sourceId: item.id
+      });
+      this.execution.onRendererEvent({
+        type: 'ENDED',
+        role,
+        generation: this.generationForRole(role),
+        sourceId: item.id
+      });
+      return;
+    }
     if (this.isYoutubePausedMessage(payload)) {
       this.execution.onRendererEvent({
         type: 'PAUSED',
@@ -135,25 +156,6 @@ export class PlaybackComponent implements OnDestroy {
       });
       return;
     }
-    if (!this.shouldAdvanceFromYoutubeMessage(payload)) {
-      return;
-    }
-    this.log('youtube ended received', {
-      role,
-      generation: this.generationForRole(role),
-      sourceId: item.id
-    });
-    this.log('renderer ended forwarded', {
-      role,
-      generation: this.generationForRole(role),
-      sourceId: item.id
-    });
-    this.execution.onRendererEvent({
-      type: 'ENDED',
-      role,
-      generation: this.generationForRole(role),
-      sourceId: item.id
-    });
   }
 
   @HostListener('document:keydown', ['$event'])
