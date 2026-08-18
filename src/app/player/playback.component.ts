@@ -96,7 +96,19 @@ export class PlaybackComponent implements OnDestroy {
       return;
     }
     const payload = this.parseYoutubeMessage(event.data);
-    if (!payload || !this.shouldAdvanceFromYoutubeMessage(payload)) {
+    if (!payload) {
+      return;
+    }
+    if (this.isYoutubePausedMessage(payload)) {
+      this.execution.onRendererEvent({
+        type: 'PAUSED',
+        positionSeconds: payload.event === 'infoDelivery' && typeof payload.info.currentTime === 'number'
+          ? payload.info.currentTime
+          : undefined
+      });
+      return;
+    }
+    if (!this.shouldAdvanceFromYoutubeMessage(payload)) {
       return;
     }
     this.execution.onExternalEnded();
@@ -168,6 +180,30 @@ export class PlaybackComponent implements OnDestroy {
     this.clearRendererTimers();
     this.clearAudioFadeTimers();
     this.mediaChange.emit(undefined);
+  }
+
+  get isPaused(): boolean {
+    return this.execution.status === 'PAUSED';
+  }
+
+  togglePlayPause(): void {
+    if (this.execution.status === 'PAUSED') {
+      this.execution.play();
+    } else {
+      this.execution.pause();
+    }
+  }
+
+  previous(): void {
+    this.execution.previous();
+  }
+
+  next(): void {
+    this.execution.next();
+  }
+
+  restart(): void {
+    this.execution.restart();
   }
 
   private executionHost(): PlaybackExecutionHost {
@@ -270,7 +306,7 @@ export class PlaybackComponent implements OnDestroy {
       ? `&start=${Math.floor(resumeSeconds)}`
       : '';
     const autoplay = this.playbackRole === 'MAIN' && resumeSeconds > 0 ? 0 : 1;
-    const params = `autoplay=${autoplay}&playsinline=1&rel=0&controls=0&modestbranding=1&enablejsapi=1&origin=${encodeURIComponent(window.location.origin)}${start}`;
+    const params = `autoplay=${autoplay}&playsinline=1&rel=0&controls=0&disablekb=1&fs=0&iv_load_policy=3&modestbranding=1&enablejsapi=1&origin=${encodeURIComponent(window.location.origin)}${start}`;
     if (item.midia.tipoConteudo === 'PLAYLIST') {
       return `https://www.youtube.com/embed/videoseries?list=${encodeURIComponent(id)}&${params}`;
     }
@@ -348,6 +384,13 @@ export class PlaybackComponent implements OnDestroy {
       && duration > 0
       && Number.isFinite(currentTime)
       && currentTime >= Math.max(0, duration - YOUTUBE_END_TOLERANCE_SECONDS);
+  }
+
+  private isYoutubePausedMessage(payload: YoutubePlayerMessage): boolean {
+    const playerState = payload.event === 'onStateChange'
+      ? payload.info
+      : typeof payload.info.playerState === 'number' ? payload.info.playerState : null;
+    return playerState === YOUTUBE_PLAYER_STATE_PAUSED;
   }
 
   private applyAudioState(video: HTMLVideoElement): void {
@@ -457,6 +500,7 @@ interface YoutubeInfoDelivery {
 const TRANSITION_DURATION_MS = 500;
 const SEEK_SECONDS = 10;
 const YOUTUBE_PLAYER_STATE_ENDED = 0;
+const YOUTUBE_PLAYER_STATE_PAUSED = 2;
 const YOUTUBE_END_TOLERANCE_SECONDS = 0.5;
 
 function isYoutubeInfoDelivery(value: unknown): value is YoutubeInfoDelivery {

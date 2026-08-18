@@ -44,4 +44,12 @@
   } @else {
     <div class="empty-frame"></div>
   }
+  <nav class="playback-controls" aria-label="Controles de reprodução ClickTV">
+    <button class="control-button" type="button" title="Anterior" aria-label="Anterior" (click)="previous()">⏮</button>
+    <button class="control-button control-button-primary" type="button" [title]="isPaused ? 'Reproduzir' : 'Pausar'" [attr.aria-label]="isPaused ? 'Reproduzir' : 'Pausar'" (click)="togglePlayPause()">
+      {{ isPaused ? '▶' : '⏸' }}
+    </button>
+    <button class="control-button" type="button" title="Próximo" aria-label="Próximo" (click)="next()">⏭</button>
+    <button class="control-button" type="button" title="Reiniciar" aria-label="Reiniciar" (click)="restart()">↻</button>
+  </nav>
 </section>

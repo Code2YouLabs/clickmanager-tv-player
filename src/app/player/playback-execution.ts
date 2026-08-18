@@ -8,14 +8,24 @@ import {
 export type PlaybackMode = 'PLAYLIST' | 'CANAL_CONTINUO';
 export type PlaybackRole = 'PLAYLIST' | 'MAIN' | 'INTERRUPTION';
 
-export type PlaybackExecutionStatus =
-  | 'INITIALIZING'
-  | 'PLAYING_MAIN'
-  | 'PLAYING_BREAK'
+export type ExecutionStatus =
+  | 'RUNNING'
   | 'PAUSED'
-  | 'TRANSITIONING'
-  | 'ERROR'
   | 'STOPPED';
+
+export type PlaybackPhase =
+  | 'INITIALIZING'
+  | 'MAIN'
+  | 'BREAK'
+  | 'TRANSITION'
+  | 'ERROR';
+
+export type RendererEvent =
+  | { type: 'READY' }
+  | { type: 'PLAYING'; positionSeconds?: number }
+  | { type: 'PAUSED'; positionSeconds?: number }
+  | { type: 'ENDED' }
+  | { type: 'ERROR' };
 
 export interface PlaybackExecutionHost {
   setCurrent(item: PlayerItem | null, role: PlaybackRole, generation: number): void;
@@ -32,7 +42,8 @@ export interface PlaybackExecutionHost {
 }
 
 export class PlaybackExecution {
-  status: PlaybackExecutionStatus = 'INITIALIZING';
+  status: ExecutionStatus = 'STOPPED';
+  phase: PlaybackPhase = 'INITIALIZING';
   mode: PlaybackMode = 'PLAYLIST';
   role: PlaybackRole = 'PLAYLIST';
   currentItem: PlayerItem | null = null;
@@ -48,7 +59,7 @@ export class PlaybackExecution {
   private mainStartedAt = 0;
   private lastMainResumeAt = 0;
   private lastInterruptionEndedAt = 0;
-  private advanceBaseAfterBreak = false;
+  private returnContext: BreakReturnContext | null = null;
   private activeItems: PlayerItem[] = [];
   private pendingItems: PlayerItem[] | null = null;
   private currentIndex = 0;
@@ -59,6 +70,7 @@ export class PlaybackExecution {
   private interruptionTimerDueAt = 0;
   private pausedSnapshot: PausedSnapshot | null = null;
   private generation = 0;
+  private timerGeneration = 0;
   private channelProgramSignature: string | null = null;
   private youtubeLoadTimer?: number;
   private youtubePlaybackGeneration = 0;
@@ -115,39 +127,11 @@ export class PlaybackExecution {
   }
 
   onImageLoaded(): void {
-    this.host.log('image loaded', this.summary());
-    this.host.revealMedia();
-    this.clearMediaTimer();
-    if (this.isPaused()) {
-      this.remainingDurationMs = Math.max(1, this.currentItem?.duracaoSegundos ?? 5) * 1000;
-      return;
-    }
-    if (this.isContinuousMain()) {
-      this.markMainStarted();
-      this.scheduleNextInterruption();
-      return;
-    }
-    const duration = Math.max(1, this.currentItem?.duracaoSegundos ?? 5);
-    this.scheduleMediaTimer(duration * 1000);
+    this.onRendererEvent({ type: 'READY' });
   }
 
   onVideoReady(): void {
-    this.host.log('video ready', {
-      ...this.summary(),
-      resumeSeconds: this.mainResumeSeconds
-    });
-    this.host.revealMedia();
-    if (this.isPaused()) {
-      this.host.pauseRenderer();
-      return;
-    }
-    this.host.playRenderer(this.role === 'MAIN' ? this.mainResumeSeconds : 0);
-    if (this.isContinuousMain()) {
-      this.markMainStarted();
-      this.scheduleNextInterruption();
-      return;
-    }
-    this.scheduleVideoTimer();
+    this.onRendererEvent({ type: 'READY' });
   }
 
   onExternalLoaded(): void {
@@ -166,32 +150,55 @@ export class PlaybackExecution {
   }
 
   onExternalEnded(): void {
-    this.host.log('youtube ended', this.summary());
-    this.startTransition();
+    this.onRendererEvent({ type: 'ENDED' });
   }
 
   onMediaEnded(): void {
-    this.host.log('media ended', this.summary());
-    this.startTransition();
+    this.onRendererEvent({ type: 'ENDED' });
   }
 
   onMediaError(): void {
-    this.status = 'ERROR';
-    this.host.warn('media error, advancing playback', this.summary());
-    this.startTransition();
+    this.onRendererEvent({ type: 'ERROR' });
+  }
+
+  onRendererEvent(event: RendererEvent): void {
+    if (event.type === 'READY') {
+      this.handleRendererReady();
+      return;
+    }
+    if (event.type === 'ENDED') {
+      if (this.role === 'MAIN') {
+        this.mainResumeSeconds = 0;
+      }
+      this.host.log('renderer ended', this.summary());
+      this.startTransition();
+      return;
+    }
+    if (event.type === 'ERROR') {
+      this.phase = 'ERROR';
+      this.host.warn('renderer error, advancing playback', this.summary());
+      this.startTransition();
+      return;
+    }
+    if (event.type === 'PAUSED' && event.positionSeconds !== undefined && this.role === 'MAIN') {
+      this.mainResumeSeconds = Math.max(0, event.positionSeconds);
+    }
+    if (event.type === 'PAUSED' && this.status === 'RUNNING') {
+      this.host.log('renderer native pause ignored because execution is running', this.summary());
+      this.host.playRenderer(this.currentYoutubeResumeSeconds());
+    }
   }
 
   play(): void {
-    if (!this.isPaused()) {
-      if (this.status === 'STOPPED' && this.currentItem) {
-        this.status = this.role === 'INTERRUPTION' ? 'PLAYING_BREAK' : 'PLAYING_MAIN';
-        this.host.playRenderer(this.currentYoutubeResumeSeconds());
-      }
+    if (this.status === 'RUNNING') {
       return;
     }
     const snapshot = this.pausedSnapshot;
     this.pausedSnapshot = null;
-    this.status = snapshot?.statusBeforePause ?? (this.role === 'INTERRUPTION' ? 'PLAYING_BREAK' : 'PLAYING_MAIN');
+    this.status = 'RUNNING';
+    if (snapshot?.phaseBeforePause) {
+      this.phase = snapshot.phaseBeforePause;
+    }
     if (snapshot?.wasTransitioning && snapshot.transitionRemainingMs !== null) {
       this.scheduleTransition(snapshot.transitionRemainingMs);
     }
@@ -208,9 +215,9 @@ export class PlaybackExecution {
     if (this.isPaused()) {
       return;
     }
-    const wasTransitioning = this.status === 'TRANSITIONING' && this.transitionTimer !== undefined;
+    const wasTransitioning = this.phase === 'TRANSITION' && this.transitionTimer !== undefined;
     this.pausedSnapshot = {
-      statusBeforePause: this.status,
+      phaseBeforePause: this.phase,
       mediaRemainingMs: this.mediaTimer !== undefined ? Math.max(0, this.mediaTimerDueAt - Date.now()) : this.remainingDurationMs,
       interruptionRemainingMs: this.interruptionTimer !== undefined
         ? Math.max(0, this.interruptionTimerDueAt - Date.now())
@@ -284,7 +291,9 @@ export class PlaybackExecution {
     this.clearTransitionTimer();
     this.clearInterruptionTimer();
     this.clearYoutubeLoadTimer();
+    this.timerGeneration += 1;
     this.status = 'STOPPED';
+    this.phase = 'INITIALIZING';
   }
 
   currentYoutubeResumeSeconds(): number {
@@ -298,13 +307,15 @@ export class PlaybackExecution {
       mode: this.mode,
       role: this.role,
       state: this.status,
+      phase: this.phase,
       currentIndex: this.currentIndex,
       current: this.itemSummary(this.currentItem),
       main: this.itemSummary(this.mainItem),
       mainResumeSeconds: this.mainResumeSeconds,
       remainingDurationMs: this.remainingDurationMs,
       remainingUntilNextBreakMs: this.remainingUntilNextBreakMs,
-      currentBreakIndex: this.currentBreakIndex
+      currentBreakIndex: this.currentBreakIndex,
+      returnContext: this.returnContext
     };
   }
 
@@ -341,10 +352,46 @@ export class PlaybackExecution {
     this.applyPlaylistItems(plan.itens ?? value.itens);
   }
 
+  private handleRendererReady(): void {
+    this.host.log('renderer ready', {
+      ...this.summary(),
+      resumeSeconds: this.mainResumeSeconds
+    });
+    this.host.revealMedia();
+    this.clearMediaTimer();
+    if (this.status !== 'RUNNING') {
+      this.host.pauseRenderer();
+      this.remainingDurationMs = this.defaultCurrentDurationMs();
+      return;
+    }
+    this.host.playRenderer(this.role === 'MAIN' ? this.mainResumeSeconds : 0);
+    if (this.isContinuousMain()) {
+      this.markMainStarted();
+      this.scheduleNextInterruption();
+      return;
+    }
+    if (this.currentItem?.midia.tipo === 'VIDEO') {
+      this.scheduleVideoTimer();
+      return;
+    }
+    if (this.currentItem?.midia.tipo === 'FONTE_EXTERNA') {
+      this.scheduleExternalTimer();
+      return;
+    }
+    this.scheduleMediaTimer(this.defaultCurrentDurationMs());
+  }
+
+  private defaultCurrentDurationMs(): number {
+    if (this.currentItem?.midia.tipo === 'FONTE_EXTERNA') {
+      return Math.max(1, this.currentItem.duracaoSegundos ?? DEFAULT_YOUTUBE_VIDEO_SECONDS) * 1000;
+    }
+    return Math.max(1, this.currentItem?.duracaoSegundos ?? 5) * 1000;
+  }
+
   private startTransition(): void {
-    if (this.status === 'TRANSITIONING' || this.isPaused()) {
+    if (this.phase === 'TRANSITION' || this.isPaused()) {
       this.host.log('transition ignored', {
-        transitionInProgress: this.status === 'TRANSITIONING',
+        transitionInProgress: this.phase === 'TRANSITION',
         paused: this.isPaused(),
         current: this.itemSummary(this.currentItem)
       });
@@ -352,7 +399,7 @@ export class PlaybackExecution {
     }
     this.host.log('transition started', this.summary());
     this.clearMediaTimer();
-    this.status = 'TRANSITIONING';
+    this.phase = 'TRANSITION';
     this.host.hideMedia();
     this.host.fadeAudioOut(TRANSITION_DURATION_MS);
     this.host.pauseRenderer();
@@ -361,7 +408,11 @@ export class PlaybackExecution {
 
   private scheduleTransition(delayMs: number): void {
     this.clearTransitionTimer();
+    const generation = this.timerGeneration;
     this.transitionTimer = window.setTimeout(() => {
+      if (generation !== this.timerGeneration || this.isPaused()) {
+        return;
+      }
       this.transitionTimer = undefined;
       this.advance();
     }, delayMs);
@@ -404,7 +455,8 @@ export class PlaybackExecution {
     this.stopTimersOnly();
     this.mode = 'PLAYLIST';
     this.role = 'PLAYLIST';
-    this.status = 'PLAYING_MAIN';
+    this.status = 'RUNNING';
+    this.phase = 'MAIN';
     this.activeItems = items;
     this.currentIndex = 0;
     this.setCurrent(items[0] ?? null, 'PLAYLIST');
@@ -417,13 +469,14 @@ export class PlaybackExecution {
     this.clearYoutubeLoadTimer();
     this.currentItem = item;
     this.role = role;
-    this.status = role === 'INTERRUPTION' ? 'PLAYING_BREAK' : 'PLAYING_MAIN';
+    this.phase = role === 'INTERRUPTION' ? 'BREAK' : 'MAIN';
     this.remainingDurationMs = null;
     this.host.setCurrent(item, role, this.generation);
   }
 
   private scheduleVideoTimer(): void {
     this.clearMediaTimer();
+    const generation = this.timerGeneration;
     const duration = this.currentItem?.duracaoSegundos;
     if (duration && duration > 0) {
       this.scheduleMediaTimer(duration * 1000);
@@ -442,6 +495,7 @@ export class PlaybackExecution {
       this.remainingDurationMs = delayMs;
       return;
     }
+    const generation = this.timerGeneration;
     this.remainingDurationMs = delayMs;
     this.mediaTimerDueAt = Date.now() + delayMs;
     this.host.log('media timer scheduled', {
@@ -449,7 +503,12 @@ export class PlaybackExecution {
       dueAt: new Date(this.mediaTimerDueAt).toISOString(),
       current: this.itemSummary(this.currentItem)
     });
-    this.mediaTimer = window.setTimeout(() => this.startTransition(), delayMs);
+    this.mediaTimer = window.setTimeout(() => {
+      if (generation !== this.timerGeneration || this.isPaused()) {
+        return;
+      }
+      this.onRendererEvent({ type: 'ENDED' });
+    }, delayMs);
   }
 
   private clearMediaTimer(): void {
@@ -482,12 +541,13 @@ export class PlaybackExecution {
     this.stopTimersOnly();
     this.continuousChannel = channel;
     this.mode = 'CANAL_CONTINUO';
-    this.status = 'PLAYING_MAIN';
+    this.status = 'RUNNING';
+    this.phase = 'MAIN';
     this.role = 'MAIN';
     this.mainItem = channel.fontePrincipal;
     this.mainItems = [channel.fontePrincipal];
     this.currentMainIndex = 0;
-    this.advanceBaseAfterBreak = false;
+    this.returnContext = null;
     this.currentBreakIndex = 0;
     this.activeItems = [channel.fontePrincipal];
     this.currentIndex = 0;
@@ -638,10 +698,13 @@ export class PlaybackExecution {
       currentMain: this.itemSummary(this.mainItem),
       currentPlayback: this.itemSummary(this.currentItem),
       mainResumeSeconds: this.mainResumeSeconds,
-      advanceBaseAfterBreak: this.advanceBaseAfterBreak
+      returnContext: this.returnContext
     });
+    if (!this.returnContext) {
+      this.returnContext = { kind: 'INTERRUPTED_MAIN', mainIndex: this.currentMainIndex };
+    }
     this.pauseMain();
-    this.status = 'PLAYING_BREAK';
+    this.phase = 'BREAK';
     this.activeItems = [...interruption.itens].sort((first, second) => first.ordem - second.ordem);
     this.currentIndex = 0;
     this.setCurrent(this.activeItems[0] ?? null, 'INTERRUPTION');
@@ -666,14 +729,14 @@ export class PlaybackExecution {
     this.host.log('main resume requested', {
       main: this.itemSummary(this.mainItem),
       mainResumeSeconds: this.mainResumeSeconds,
-      advanceBaseAfterBreak: this.advanceBaseAfterBreak
+      returnContext: this.returnContext
     });
     this.clearMediaTimer();
     this.lastInterruptionEndedAt = Date.now();
-    if (this.advanceBaseAfterBreak) {
-      this.advanceBaseAfterBreak = false;
+    if (this.returnContext?.kind === 'MAIN_FINISHED_BEFORE_BREAK') {
       this.advanceMainIndex();
     }
+    this.returnContext = null;
     this.activeItems = this.mainItem ? [this.mainItem] : [];
     this.currentIndex = 0;
     this.setCurrent(this.mainItem, 'MAIN');
@@ -686,7 +749,7 @@ export class PlaybackExecution {
         delayMs: candidate.delayMs,
         interruption: this.interruptionSummary(candidate.interruption)
       });
-      this.advanceBaseAfterBreak = true;
+      this.returnContext = { kind: 'MAIN_FINISHED_BEFORE_BREAK', mainIndex: this.currentMainIndex };
       this.playInterruption(candidate.interruption);
       return;
     }
@@ -723,7 +786,9 @@ export class PlaybackExecution {
       return;
     }
     this.youtubePlaybackGeneration = loadGeneration;
-    this.host.playRenderer(resumeSeconds);
+    if (this.status === 'RUNNING') {
+      this.host.playRenderer(resumeSeconds);
+    }
     this.host.revealMedia();
     if (this.isPaused()) {
       this.host.pauseRenderer();
@@ -757,6 +822,7 @@ export class PlaybackExecution {
       return;
     }
     const effectiveDelay = enforceMinimum ? Math.max(delayMs, MIN_MAIN_PLAY_MS) : delayMs;
+    const generation = this.timerGeneration;
     this.remainingUntilNextBreakMs = effectiveDelay;
     this.interruptionTimerDueAt = Date.now() + effectiveDelay;
     this.host.log('interruption timer scheduled', {
@@ -766,7 +832,12 @@ export class PlaybackExecution {
       dueAt: new Date(this.interruptionTimerDueAt).toISOString(),
       interruption: this.interruptionSummary(targetInterruption)
     });
-    this.interruptionTimer = window.setTimeout(() => this.playInterruption(targetInterruption), effectiveDelay);
+    this.interruptionTimer = window.setTimeout(() => {
+      if (generation !== this.timerGeneration || this.isPaused()) {
+        return;
+      }
+      this.playInterruption(targetInterruption);
+    }, effectiveDelay);
   }
 
   private intervalInterruptionQueue(): PlayerInterruption[] {
@@ -822,6 +893,7 @@ export class PlaybackExecution {
   }
 
   private stopTimersOnly(): void {
+    this.timerGeneration += 1;
     this.clearMediaTimer();
     this.clearTransitionTimer();
     this.clearInterruptionTimer();
@@ -936,11 +1008,16 @@ export class PlaybackExecution {
 }
 
 interface PausedSnapshot {
-  statusBeforePause: PlaybackExecutionStatus;
+  phaseBeforePause: PlaybackPhase;
   mediaRemainingMs: number | null;
   interruptionRemainingMs: number | null;
   transitionRemainingMs: number | null;
   wasTransitioning: boolean;
+}
+
+interface BreakReturnContext {
+  kind: 'INTERRUPTED_MAIN' | 'MAIN_FINISHED_BEFORE_BREAK';
+  mainIndex: number;
 }
 
 interface InterruptionCandidate {

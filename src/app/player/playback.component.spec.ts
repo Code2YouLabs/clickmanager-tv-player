@@ -66,6 +66,8 @@ describe('PlaybackComponent', () => {
     const trustedUrl = String(component.youtubeUrl);
 
     expect(trustedUrl).toContain('autoplay=1');
+    expect(trustedUrl).toContain('controls=0');
+    expect(trustedUrl).toContain('disablekb=1');
     expect(trustedUrl).not.toContain('mute=1');
   });
 
@@ -158,6 +160,29 @@ describe('PlaybackComponent', () => {
     tick(501);
     expect(component.currentItem?.id).toBe(2);
   }));
+
+  it('controles ClickTV delegam comandos somente para a PlaybackExecution', () => {
+    const pause = spyOn(component.execution, 'pause');
+    const play = spyOn(component.execution, 'play');
+    const next = spyOn(component.execution, 'next');
+    const previous = spyOn(component.execution, 'previous');
+    const restart = spyOn(component.execution, 'restart');
+
+    component.togglePlayPause();
+    expect(pause).toHaveBeenCalled();
+
+    component.execution.status = 'PAUSED';
+    component.togglePlayPause();
+    expect(play).toHaveBeenCalled();
+
+    component.next();
+    component.previous();
+    component.restart();
+
+    expect(next).toHaveBeenCalled();
+    expect(previous).toHaveBeenCalled();
+    expect(restart).toHaveBeenCalled();
+  });
 
   it('retoma vídeo principal no ponto anterior após bloco comercial', fakeAsync(() => {
     const mainVideo = document.createElement('video');
@@ -285,6 +310,85 @@ describe('PlaybackComponent', () => {
 
     expect(component.currentItem?.id).toBe(4);
     expect(String(component.youtubeUrl)).not.toContain('start=');
+  }));
+
+  it('YouTube ENDED é propagado imediatamente para a PlaybackExecution', fakeAsync(() => {
+    const firstFrame = youtubeFrame();
+    const firstBase = { ...youtubeItem(1, 'VIDEO'), ordem: 1 };
+    const secondBase = { ...youtubeItem(4, 'VIDEO'), ordem: 2 };
+    component.configuration = channelProgramConfiguration([firstBase, secondBase], 120);
+    component.onYoutubeLoaded(firstFrame.frame);
+    tick(750);
+
+    youtubeMessage(component, firstFrame.frame, { event: 'onStateChange', info: 0 });
+    tick(500);
+
+    expect(component.currentItem?.id).toBe(4);
+  }));
+
+  it('pause nativo do YouTube não altera o status da Execution nem dispara bloco', fakeAsync(() => {
+    const frame = youtubeFrame();
+    component.configuration = channelProgramConfiguration(youtubeItem(1, 'VIDEO'), 30);
+    component.onYoutubeLoaded(frame.frame);
+    tick(750);
+    tick(10_000);
+
+    youtubeMessage(component, frame.frame, { event: 'onStateChange', info: 2 });
+    tick(19_999);
+
+    expect(component.execution.status).toBe('RUNNING');
+    expect(component.currentItem?.id).toBe(1);
+
+    const commands = frame.postMessage.calls.allArgs()
+      .map(([message]) => JSON.parse(message as string));
+    expect(commands.some((command) => command.func === 'playVideo')).toBeTrue();
+  }));
+
+  it('pausa durante bloco congela o bloco e retorna ao Main só após play', fakeAsync(() => {
+    component.configuration = channelProgramConfiguration(item(1, 1, 'IMAGEM', null), 1);
+    component.onImageLoaded();
+    tick(10_000);
+    expect(component.currentItem?.id).toBe(2);
+
+    component.onImageLoaded();
+    component.togglePlayPause();
+    tick(5 * 60 * 1000);
+    expect(component.currentItem?.id).toBe(2);
+
+    component.togglePlayPause();
+    tick(999);
+    expect(component.currentItem?.id).toBe(2);
+    component.execution.onRendererEvent({ type: 'ENDED' });
+    tick(500);
+    expect(component.currentItem?.id).toBe(3);
+  }));
+
+  it('uma única base não reinicia silenciosamente após múltiplos blocos', fakeAsync(() => {
+    component.configuration = channelProgramConfiguration(youtubeItem(1, 'VIDEO'), 1);
+    const firstFrame = youtubeFrame();
+    component.onYoutubeLoaded(firstFrame.frame);
+    tick(750);
+
+    tick(10_000);
+    expect(component.currentItem?.id).toBe(2);
+    component.onImageLoaded();
+    tick(1500);
+    component.onImageLoaded();
+    tick(1500);
+    expect(component.currentItem?.id).toBe(1);
+    expect(String(component.youtubeUrl)).toContain('start=10');
+
+    const secondFrame = youtubeFrame();
+    component.onYoutubeLoaded(secondFrame.frame);
+    tick(750);
+    tick(10_000);
+    expect(component.currentItem?.id).toBe(2);
+    component.onImageLoaded();
+    tick(1500);
+    component.onImageLoaded();
+    tick(1500);
+    expect(component.currentItem?.id).toBe(1);
+    expect(String(component.youtubeUrl)).toContain('start=20');
   }));
 
   it('avança após erro e aplica atualização somente ao terminar o item atual', fakeAsync(() => {
@@ -496,5 +600,20 @@ describe('PlaybackComponent', () => {
       frame: { contentWindow: { postMessage } } as unknown as HTMLIFrameElement,
       postMessage,
     };
+  }
+
+  function youtubeMessage(
+    target: PlaybackComponent,
+    frame: HTMLIFrameElement,
+    data: unknown
+  ): void {
+    const message = new MessageEvent('message', {
+      data: JSON.stringify(data)
+    });
+    Object.defineProperty(message, 'source', {
+      value: frame.contentWindow,
+      configurable: true
+    });
+    target.onYoutubeMessage(message);
   }
 });
