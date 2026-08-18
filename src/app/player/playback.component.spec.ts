@@ -184,10 +184,10 @@ describe('PlaybackComponent', () => {
     expect(restart).toHaveBeenCalled();
   });
 
-  it('retoma vídeo principal no ponto anterior após bloco comercial', fakeAsync(() => {
+  it('mantém vídeo principal montado e apenas pausa/retoma após bloco comercial', fakeAsync(() => {
     const mainVideo = document.createElement('video');
     spyOn(mainVideo, 'play').and.returnValue(Promise.resolve());
-    spyOn(mainVideo, 'pause');
+    const pause = spyOn(mainVideo, 'pause');
     Object.defineProperty(mainVideo, 'currentTime', { value: 42, writable: true, configurable: true });
     component.configuration = continuousConfiguration(item(1, 1, 'VIDEO', null));
     component.onVideoReady(mainVideo);
@@ -197,14 +197,14 @@ describe('PlaybackComponent', () => {
     component.onImageLoaded();
     tick(1500);
     expect(component.currentItem?.id).toBe(1);
-
-    const resumedVideo = document.createElement('video');
-    spyOn(resumedVideo, 'play').and.returnValue(Promise.resolve());
-    component.onVideoReady(resumedVideo);
-    expect(resumedVideo.currentTime).toBe(42);
+    expect(component.mainItem?.id).toBe(1);
+    expect(component.breakItem).toBeNull();
+    expect(pause).toHaveBeenCalled();
+    expect(mainVideo.play).toHaveBeenCalledTimes(2);
+    expect(mainVideo.currentTime).toBe(42);
   }));
 
-  it('retoma YouTube principal com um seekTo após bloco comercial', fakeAsync(() => {
+  it('mantém YouTube principal montado e retoma sem seekTo após bloco comercial', fakeAsync(() => {
     const initialFrame = youtubeFrame();
     component.configuration = continuousConfiguration(youtubeItem(1, 'VIDEO'));
     component.onYoutubeLoaded(initialFrame.frame);
@@ -212,23 +212,20 @@ describe('PlaybackComponent', () => {
 
     tick(10_000);
     expect(component.currentItem?.id).toBe(2);
+    expect(component.mainItem?.id).toBe(1);
+    expect(component.breakItem?.id).toBe(2);
     component.onImageLoaded();
     tick(1500);
     expect(component.currentItem?.id).toBe(1);
-    expect(String(component.youtubeUrl)).toContain('start=10');
-    expect(String(component.youtubeUrl)).toContain('autoplay=0');
+    expect(component.mainItem?.id).toBe(1);
+    expect(component.breakItem).toBeNull();
+    expect(String(component.mainYoutubeUrl)).not.toContain('start=');
 
-    const resumedFrame = youtubeFrame();
-    component.onYoutubeLoaded(resumedFrame.frame);
-    tick(300);
-    component.onYoutubeLoaded(resumedFrame.frame);
-    tick(750);
-
-    const commands = resumedFrame.postMessage.calls.allArgs()
+    const commands = initialFrame.postMessage.calls.allArgs()
       .map(([message]) => JSON.parse(message as string));
-    expect(commands.filter((command) => command.func === 'seekTo').length).toBe(1);
-    expect(commands.find((command) => command.func === 'seekTo')?.args).toEqual([10, true]);
-    expect(commands.filter((command) => command.func === 'playVideo').length).toBe(1);
+    expect(commands.filter((command) => command.func === 'seekTo').length).toBe(0);
+    expect(commands.filter((command) => command.func === 'pauseVideo').length).toBe(1);
+    expect(commands.filter((command) => command.func === 'playVideo').length).toBe(2);
   }));
 
   it('não reinicia canal quando a mesma programação sincroniza novamente', fakeAsync(() => {
@@ -263,7 +260,9 @@ describe('PlaybackComponent', () => {
     component.onImageLoaded();
     tick(1500);
     expect(component.currentItem?.id).toBe(1);
-    expect(String(component.youtubeUrl)).toContain('start=10');
+    expect(component.mainItem?.id).toBe(1);
+    expect(component.breakItem).toBeNull();
+    expect(String(component.mainYoutubeUrl)).not.toContain('start=');
   }));
 
   it('avança para o próximo vídeo base quando o YouTube principal termina', fakeAsync(() => {
@@ -326,6 +325,33 @@ describe('PlaybackComponent', () => {
     expect(component.currentItem?.id).toBe(4);
   }));
 
+  it('mantém token do Main válido após Break e aceita ENDED do mesmo iframe preservado', fakeAsync(() => {
+    const mainFrame = youtubeFrame();
+    const firstBase = { ...youtubeItem(1, 'VIDEO'), ordem: 1 };
+    const secondBase = { ...youtubeItem(4, 'VIDEO'), ordem: 2 };
+    component.configuration = channelProgramConfiguration([firstBase, secondBase]);
+    component.onYoutubeLoaded(mainFrame.frame);
+    tick(750);
+
+    tick(10_000);
+    expect(component.currentItem?.id).toBe(2);
+    component.onImageLoaded('INTERRUPTION');
+    tick(1500);
+    component.onImageLoaded('INTERRUPTION');
+    tick(1500);
+    expect(component.currentItem?.id).toBe(1);
+    expect(component.mainItem?.id).toBe(1);
+    expect(component.breakItem).toBeNull();
+
+    youtubeMessage(component, mainFrame.frame, { event: 'onStateChange', info: 0 });
+    tick(1);
+
+    expect(component.currentItem?.id).toBe(1);
+    expect(component.mainItem?.id).toBe(1);
+    expect(component.breakItem).toBeNull();
+    expect(component.execution.phase).toBe('TRANSITION');
+  }));
+
   it('pause nativo do YouTube não altera o status da Execution nem dispara bloco', fakeAsync(() => {
     const frame = youtubeFrame();
     component.configuration = channelProgramConfiguration(youtubeItem(1, 'VIDEO'), 30);
@@ -358,7 +384,7 @@ describe('PlaybackComponent', () => {
     component.togglePlayPause();
     tick(999);
     expect(component.currentItem?.id).toBe(2);
-    component.execution.onRendererEvent({ type: 'ENDED' });
+    component.onVideoEnded('INTERRUPTION');
     tick(500);
     expect(component.currentItem?.id).toBe(3);
   }));
@@ -376,11 +402,10 @@ describe('PlaybackComponent', () => {
     component.onImageLoaded();
     tick(1500);
     expect(component.currentItem?.id).toBe(1);
-    expect(String(component.youtubeUrl)).toContain('start=10');
+    expect(component.mainItem?.id).toBe(1);
+    expect(component.breakItem).toBeNull();
+    expect(String(component.mainYoutubeUrl)).not.toContain('start=');
 
-    const secondFrame = youtubeFrame();
-    component.onYoutubeLoaded(secondFrame.frame);
-    tick(750);
     tick(10_000);
     expect(component.currentItem?.id).toBe(2);
     component.onImageLoaded();
@@ -388,7 +413,9 @@ describe('PlaybackComponent', () => {
     component.onImageLoaded();
     tick(1500);
     expect(component.currentItem?.id).toBe(1);
-    expect(String(component.youtubeUrl)).toContain('start=20');
+    expect(component.mainItem?.id).toBe(1);
+    expect(component.breakItem).toBeNull();
+    expect(String(component.mainYoutubeUrl)).not.toContain('start=');
   }));
 
   it('avança após erro e aplica atualização somente ao terminar o item atual', fakeAsync(() => {

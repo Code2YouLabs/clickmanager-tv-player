@@ -12,6 +12,7 @@ import {
   PlayerItem
 } from '../core/player.models';
 import {
+  ExecutionSegment,
   PlaybackExecution,
   PlaybackExecutionHost,
   PlaybackRole
@@ -27,16 +28,29 @@ export class PlaybackComponent implements OnDestroy {
   @Output() readonly mediaChange = new EventEmitter<number | undefined>();
 
   currentItem: PlayerItem | null = null;
+  mainItem: PlayerItem | null = null;
+  breakItem: PlayerItem | null = null;
   mediaUrl = '';
+  mainMediaUrl = '';
+  breakMediaUrl = '';
   youtubeUrl: SafeResourceUrl | null = null;
+  mainYoutubeUrl: SafeResourceUrl | null = null;
+  breakYoutubeUrl: SafeResourceUrl | null = null;
   mediaVisible = false;
+  mainVisible = false;
+  breakVisible = false;
 
   readonly execution: PlaybackExecution;
 
   private generation = 0;
+  private mainGeneration = 0;
+  private breakGeneration = 0;
   private playbackRole: PlaybackRole = 'PLAYLIST';
-  private activeVideo?: HTMLVideoElement;
-  private activeYoutubeFrame?: HTMLIFrameElement;
+  private mainVideo?: HTMLVideoElement;
+  private breakVideo?: HTMLVideoElement;
+  private mainYoutubeFrame?: HTMLIFrameElement;
+  private breakYoutubeFrame?: HTMLIFrameElement;
+  private readonly youtubePositions = new Map<PlaybackRole, number>();
   private rendererTimers: number[] = [];
   private audioFadeTimers: number[] = [];
   private readonly audioState: PlaybackAudioState = {
@@ -60,48 +74,61 @@ export class PlaybackComponent implements OnDestroy {
     this.execution.applyPlaylistItems(value);
   }
 
-  onImageLoaded(): void {
-    this.execution.onImageLoaded();
+  onImageLoaded(role: PlaybackRole = this.playbackRole): void {
+    this.execution.onRendererEvent(this.rendererEvent('READY', role));
   }
 
-  onVideoReady(video: HTMLVideoElement): void {
-    this.activeVideo = video;
+  onVideoReady(video: HTMLVideoElement, role: PlaybackRole = this.playbackRole): void {
+    this.setVideo(role, video);
     this.applyAudioState(video);
-    const resumeSeconds = this.execution.currentYoutubeResumeSeconds();
-    if (this.playbackRole === 'MAIN' && resumeSeconds > 0) {
+    const resumeSeconds = role === 'MAIN' ? this.execution.currentYoutubeResumeSeconds() : 0;
+    if (role === 'MAIN' && resumeSeconds > 0) {
       video.currentTime = resumeSeconds;
     }
-    this.execution.onVideoReady();
+    this.execution.onRendererEvent(this.rendererEvent('READY', role));
   }
 
-  onVideoEnded(): void {
-    this.execution.onMediaEnded();
+  onVideoEnded(role: PlaybackRole = this.playbackRole): void {
+    this.execution.onRendererEvent(this.rendererEvent('ENDED', role));
   }
 
-  onMediaError(): void {
-    this.execution.onMediaError();
+  onMediaError(role: PlaybackRole = this.playbackRole): void {
+    this.execution.onRendererEvent(this.rendererEvent('ERROR', role));
   }
 
-  onYoutubeLoaded(frame?: HTMLIFrameElement): void {
-    this.activeYoutubeFrame = frame;
-    this.execution.onExternalLoaded();
+  onYoutubeLoaded(frame?: HTMLIFrameElement, role: PlaybackRole = this.playbackRole): void {
+    this.setYoutubeFrame(role, frame);
+    this.execution.onExternalLoaded(role);
   }
 
   @HostListener('window:message', ['$event'])
   onYoutubeMessage(event: MessageEvent): void {
-    if (event.source !== this.activeYoutubeFrame?.contentWindow) {
+    const role = this.roleForYoutubeSource(event.source);
+    if (!role) {
       return;
     }
-    if (this.playbackRole !== 'MAIN' || this.currentItem?.midia.tipo !== 'FONTE_EXTERNA') {
+    const item = this.itemForRole(role);
+    if (item?.midia.tipo !== 'FONTE_EXTERNA') {
       return;
     }
     const payload = this.parseYoutubeMessage(event.data);
     if (!payload) {
       return;
     }
+    this.trackYoutubePosition(role, payload);
+    this.log('youtube state changed', {
+      role,
+      generation: this.generationForRole(role),
+      sourceId: item.id,
+      youtubeState: this.youtubeState(payload),
+      currentTime: this.youtubeCurrentTime(payload)
+    });
     if (this.isYoutubePausedMessage(payload)) {
       this.execution.onRendererEvent({
         type: 'PAUSED',
+        role,
+        generation: this.generationForRole(role),
+        sourceId: item.id,
         positionSeconds: payload.event === 'infoDelivery' && typeof payload.info.currentTime === 'number'
           ? payload.info.currentTime
           : undefined
@@ -111,7 +138,22 @@ export class PlaybackComponent implements OnDestroy {
     if (!this.shouldAdvanceFromYoutubeMessage(payload)) {
       return;
     }
-    this.execution.onExternalEnded();
+    this.log('youtube ended received', {
+      role,
+      generation: this.generationForRole(role),
+      sourceId: item.id
+    });
+    this.log('renderer ended forwarded', {
+      role,
+      generation: this.generationForRole(role),
+      sourceId: item.id
+    });
+    this.execution.onRendererEvent({
+      type: 'ENDED',
+      role,
+      generation: this.generationForRole(role),
+      sourceId: item.id
+    });
   }
 
   @HostListener('document:keydown', ['$event'])
@@ -154,7 +196,7 @@ export class PlaybackComponent implements OnDestroy {
         return;
     }
 
-    const video = this.activeVideo;
+    const video = this.videoForRole(this.playbackRole);
     if (!video || this.currentItem?.midia.tipo !== 'VIDEO') {
       return;
     }
@@ -208,39 +250,53 @@ export class PlaybackComponent implements OnDestroy {
 
   private executionHost(): PlaybackExecutionHost {
     return {
-      setCurrent: (item, role, generation) => this.setCurrent(item, role, generation),
-      revealMedia: () => this.revealMedia(),
-      hideMedia: () => this.hideMedia(),
-      pauseRenderer: () => this.pauseRenderer(),
-      playRenderer: (seekSeconds) => this.playRenderer(seekSeconds),
-      restartRenderer: () => this.restartRenderer(),
-      fadeAudioOut: (durationMs) => this.fadeActiveAudio(0, durationMs),
-      rendererPositionSeconds: () => this.rendererPositionSeconds(),
+      setSegment: (segment) => this.setSegment(segment),
+      activateLayer: (role) => this.activateLayer(role),
+      revealLayer: (role) => this.revealLayer(role),
+      hideLayer: (role) => this.hideLayer(role),
+      clearLayer: (role) => this.clearLayer(role),
+      pauseRenderer: (role) => this.pauseRenderer(role),
+      playRenderer: (role, seekSeconds) => this.playRenderer(role, seekSeconds),
+      restartRenderer: (role) => this.restartRenderer(role),
+      fadeAudioOut: (role, durationMs) => this.fadeActiveAudio(role, 0, durationMs),
+      rendererPositionSeconds: (role) => this.rendererPositionSeconds(role),
       mediaEnded: () => this.execution.onMediaEnded(),
       log: (message, payload) => this.log(message, payload),
       warn: (message, payload) => this.warn(message, payload)
     };
   }
 
-  private setCurrent(item: PlayerItem | null, role: PlaybackRole, generation: number): void {
-    this.clearRendererTimers();
+  private setSegment(segment: ExecutionSegment): void {
+    const { item, role, generation } = segment;
+    this.clearRendererTimers(role);
     this.clearAudioFadeTimers();
-    this.activeVideo = undefined;
-    this.activeYoutubeFrame = undefined;
-    this.currentItem = item;
-    this.playbackRole = role;
-    this.generation = generation;
-    this.mediaVisible = false;
-    this.mediaUrl = item?.midia.url ? `${item.midia.url}#clicktv-${generation}` : '';
-    this.youtubeUrl = item?.midia.tipo === 'FONTE_EXTERNA'
-      ? this.sanitizeYoutubeUrl(this.buildYoutubeUrl(item))
-      : null;
-    this.log('current item set', {
+    this.setVideo(role, undefined);
+    this.setYoutubeFrame(role, undefined);
+    if (role === 'MAIN' || role === 'PLAYLIST') {
+      this.mainItem = item;
+      this.mainGeneration = generation;
+      this.mainVisible = false;
+      this.mainMediaUrl = item?.midia.url ? `${item.midia.url}#clicktv-main-${generation}` : '';
+      this.mainYoutubeUrl = item?.midia.tipo === 'FONTE_EXTERNA'
+        ? this.sanitizeYoutubeUrl(this.buildYoutubeUrl(item, role))
+        : null;
+    } else {
+      this.breakItem = item;
+      this.breakGeneration = generation;
+      this.breakVisible = false;
+      this.breakMediaUrl = item?.midia.url ? `${item.midia.url}#clicktv-break-${generation}` : '';
+      this.breakYoutubeUrl = item?.midia.tipo === 'FONTE_EXTERNA'
+        ? this.sanitizeYoutubeUrl(this.buildYoutubeUrl(item, role))
+        : null;
+    }
+    this.activateLayer(role);
+    this.log('timeline segment set', {
       role,
       generation,
+      segment,
       item: this.itemSummary(item),
-      hasMediaUrl: Boolean(this.mediaUrl),
-      hasYoutubeUrl: Boolean(this.youtubeUrl),
+      hasMediaUrl: Boolean(this.mediaUrlForRole(role)),
+      hasYoutubeUrl: Boolean(this.youtubeUrlForRole(role)),
       resumeSeconds: this.execution.currentYoutubeResumeSeconds()
     });
     this.mediaChange.emit(item?.midia.id);
@@ -250,62 +306,108 @@ export class PlaybackComponent implements OnDestroy {
     this.preloadNext();
   }
 
-  private revealMedia(): void {
-    this.mediaVisible = true;
-    this.fadeActiveAudio(this.audioState.volume, TRANSITION_DURATION_MS);
+  private activateLayer(role: PlaybackRole): void {
+    this.currentItem = this.itemForRole(role);
+    this.playbackRole = role;
+    this.generation = this.generationForRole(role);
+    this.mediaUrl = this.mediaUrlForRole(role);
+    this.youtubeUrl = this.youtubeUrlForRole(role);
+    this.mediaVisible = this.visibleForRole(role);
   }
 
-  private hideMedia(): void {
-    this.mediaVisible = false;
-  }
-
-  private pauseRenderer(): void {
-    if (typeof this.activeVideo?.pause === 'function') {
-      this.activeVideo.pause();
+  private revealLayer(role: PlaybackRole): void {
+    if (role === 'INTERRUPTION') {
+      this.breakVisible = true;
+    } else {
+      this.mainVisible = true;
     }
-    this.pauseYoutube();
+    this.activateLayer(role);
+    this.fadeActiveAudio(role, this.audioState.volume, TRANSITION_DURATION_MS);
   }
 
-  private playRenderer(seekSeconds: number): void {
-    if (this.activeVideo) {
-      this.applyAudioState(this.activeVideo);
+  private hideLayer(role: PlaybackRole): void {
+    if (role === 'INTERRUPTION') {
+      this.breakVisible = false;
+    } else {
+      this.mainVisible = false;
+    }
+    if (role === this.playbackRole) {
+      this.mediaVisible = false;
+    }
+  }
+
+  private clearLayer(role: PlaybackRole): void {
+    this.clearRendererTimers(role);
+    this.setVideo(role, undefined);
+    this.setYoutubeFrame(role, undefined);
+    this.youtubePositions.delete(role);
+    if (role === 'INTERRUPTION') {
+      this.breakItem = null;
+      this.breakMediaUrl = '';
+      this.breakYoutubeUrl = null;
+      this.breakVisible = false;
+    } else {
+      this.mainItem = null;
+      this.mainMediaUrl = '';
+      this.mainYoutubeUrl = null;
+      this.mainVisible = false;
+    }
+    if (role === this.playbackRole) {
+      this.activateLayer(role);
+    }
+  }
+
+  private pauseRenderer(role: PlaybackRole): void {
+    const video = this.videoForRole(role);
+    if (typeof video?.pause === 'function') {
+      video.pause();
+    }
+    this.pauseYoutube(role);
+  }
+
+  private playRenderer(role: PlaybackRole, seekSeconds: number): void {
+    const video = this.videoForRole(role);
+    if (video) {
+      this.applyAudioState(video);
       if (seekSeconds > 0) {
-        this.activeVideo.currentTime = seekSeconds;
+        video.currentTime = seekSeconds;
       }
-      void this.activeVideo.play().catch(() => undefined);
+      void video.play().catch(() => undefined);
     }
-    if (this.currentItem?.midia.tipo === 'FONTE_EXTERNA') {
-      this.requestYoutubePlayback(this.activeYoutubeFrame, seekSeconds);
-    }
-  }
-
-  private restartRenderer(): void {
-    if (this.activeVideo) {
-      this.activeVideo.currentTime = 0;
-      void this.activeVideo.play().catch(() => undefined);
-    }
-    if (this.currentItem?.midia.tipo === 'FONTE_EXTERNA') {
-      this.requestYoutubePlayback(this.activeYoutubeFrame, 0);
+    if (this.itemForRole(role)?.midia.tipo === 'FONTE_EXTERNA') {
+      this.requestYoutubePlayback(role, this.youtubeFrameForRole(role), seekSeconds);
     }
   }
 
-  private rendererPositionSeconds(): number | null {
-    if (this.activeVideo && Number.isFinite(this.activeVideo.currentTime)) {
-      return this.activeVideo.currentTime;
+  private restartRenderer(role: PlaybackRole): void {
+    const video = this.videoForRole(role);
+    if (video) {
+      video.currentTime = 0;
+      void video.play().catch(() => undefined);
     }
-    return null;
+    if (this.itemForRole(role)?.midia.tipo === 'FONTE_EXTERNA') {
+      this.requestYoutubePlayback(role, this.youtubeFrameForRole(role), 0);
+    }
   }
 
-  private buildYoutubeUrl(item: PlayerItem): string {
+  private rendererPositionSeconds(role: PlaybackRole): number | null {
+    const video = this.videoForRole(role);
+    if (video && Number.isFinite(video.currentTime)) {
+      return video.currentTime;
+    }
+    return this.youtubePositions.get(role) ?? null;
+  }
+
+  private buildYoutubeUrl(item: PlayerItem, role: PlaybackRole): string {
     const id = item.midia.identificadorExterno;
     if (!id || item.midia.provedor !== 'YOUTUBE') {
       return '';
     }
-    const resumeSeconds = this.execution.currentYoutubeResumeSeconds();
-    const start = this.playbackRole === 'MAIN' && resumeSeconds > 0
+    const resumeSeconds = role === 'MAIN' ? this.execution.currentYoutubeResumeSeconds() : 0;
+    const start = role === 'MAIN' && resumeSeconds > 0
       ? `&start=${Math.floor(resumeSeconds)}`
       : '';
-    const autoplay = this.playbackRole === 'MAIN' && resumeSeconds > 0 ? 0 : 1;
+    const autoplay = role === 'MAIN' && resumeSeconds > 0 ? 0 : 1;
     const params = `autoplay=${autoplay}&playsinline=1&rel=0&controls=0&disablekb=1&fs=0&iv_load_policy=3&modestbranding=1&enablejsapi=1&origin=${encodeURIComponent(window.location.origin)}${start}`;
     if (item.midia.tipoConteudo === 'PLAYLIST') {
       return `https://www.youtube.com/embed/videoseries?list=${encodeURIComponent(id)}&${params}`;
@@ -317,13 +419,15 @@ export class PlaybackComponent implements OnDestroy {
     return url ? this.sanitizer.bypassSecurityTrustResourceUrl(url) : null;
   }
 
-  private requestYoutubePlayback(frame?: HTMLIFrameElement, seekSeconds = 0): void {
+  private requestYoutubePlayback(role: PlaybackRole, frame?: HTMLIFrameElement, seekSeconds = 0): void {
     const target = frame?.contentWindow;
     if (!target) {
       return;
     }
     this.log('youtube playback requested', {
-      generation: this.generation,
+      role,
+      generation: this.generationForRole(role),
+      sourceId: this.itemForRole(role)?.id,
       seekSeconds,
       withSeekCommand: seekSeconds > 0
     });
@@ -337,8 +441,8 @@ export class PlaybackComponent implements OnDestroy {
     target.postMessage(JSON.stringify({ event: 'command', func: 'playVideo', args: [] }), '*');
   }
 
-  private pauseYoutube(): void {
-    const target = this.activeYoutubeFrame?.contentWindow;
+  private pauseYoutube(role: PlaybackRole): void {
+    const target = this.youtubeFrameForRole(role)?.contentWindow;
     target?.postMessage(JSON.stringify({ event: 'command', func: 'pauseVideo', args: [] }), '*');
   }
 
@@ -399,8 +503,8 @@ export class PlaybackComponent implements OnDestroy {
     video.volume = this.audioState.volume;
   }
 
-  private fadeActiveAudio(target: number, durationMs: number): void {
-    const video = this.activeVideo;
+  private fadeActiveAudio(role: PlaybackRole, target: number, durationMs: number): void {
+    const video = this.videoForRole(role);
     if (!video || this.audioState.muted) {
       return;
     }
@@ -429,7 +533,7 @@ export class PlaybackComponent implements OnDestroy {
     this.rendererTimers.push(timer);
   }
 
-  private clearRendererTimers(): void {
+  private clearRendererTimers(_role?: PlaybackRole): void {
     this.rendererTimers.forEach((timer) => window.clearTimeout(timer));
     this.rendererTimers = [];
   }
@@ -441,10 +545,93 @@ export class PlaybackComponent implements OnDestroy {
 
   private preloadNext(): void {
     // The execution owns the order; the component only opportunistically preloads the current image URL.
-    if (this.currentItem?.midia.tipo === 'IMAGEM' && this.currentItem.midia.url) {
+    const item = this.currentItem;
+    if (item?.midia.tipo === 'IMAGEM' && item.midia.url) {
       const image = new Image();
-      image.src = this.currentItem.midia.url;
+      image.src = item.midia.url;
     }
+  }
+
+  private rendererEvent(type: 'READY' | 'ENDED' | 'ERROR', role: PlaybackRole) {
+    return {
+      type,
+      role,
+      generation: this.generationForRole(role),
+      sourceId: this.itemForRole(role)?.id
+    };
+  }
+
+  private setVideo(role: PlaybackRole, video: HTMLVideoElement | undefined): void {
+    if (role === 'INTERRUPTION') {
+      this.breakVideo = video;
+    } else {
+      this.mainVideo = video;
+    }
+  }
+
+  private videoForRole(role: PlaybackRole): HTMLVideoElement | undefined {
+    return role === 'INTERRUPTION' ? this.breakVideo : this.mainVideo;
+  }
+
+  private setYoutubeFrame(role: PlaybackRole, frame: HTMLIFrameElement | undefined): void {
+    if (role === 'INTERRUPTION') {
+      this.breakYoutubeFrame = frame;
+    } else {
+      this.mainYoutubeFrame = frame;
+    }
+  }
+
+  private youtubeFrameForRole(role: PlaybackRole): HTMLIFrameElement | undefined {
+    return role === 'INTERRUPTION' ? this.breakYoutubeFrame : this.mainYoutubeFrame;
+  }
+
+  private roleForYoutubeSource(source: MessageEventSource | null): PlaybackRole | null {
+    if (source === this.mainYoutubeFrame?.contentWindow) {
+      return 'MAIN';
+    }
+    if (source === this.breakYoutubeFrame?.contentWindow) {
+      return 'INTERRUPTION';
+    }
+    return null;
+  }
+
+  private itemForRole(role: PlaybackRole): PlayerItem | null {
+    return role === 'INTERRUPTION' ? this.breakItem : this.mainItem;
+  }
+
+  private mediaUrlForRole(role: PlaybackRole): string {
+    return role === 'INTERRUPTION' ? this.breakMediaUrl : this.mainMediaUrl;
+  }
+
+  private youtubeUrlForRole(role: PlaybackRole): SafeResourceUrl | null {
+    return role === 'INTERRUPTION' ? this.breakYoutubeUrl : this.mainYoutubeUrl;
+  }
+
+  private visibleForRole(role: PlaybackRole): boolean {
+    return role === 'INTERRUPTION' ? this.breakVisible : this.mainVisible;
+  }
+
+  private generationForRole(role: PlaybackRole): number {
+    return role === 'INTERRUPTION' ? this.breakGeneration : this.mainGeneration;
+  }
+
+  private trackYoutubePosition(role: PlaybackRole, payload: YoutubePlayerMessage): void {
+    const currentTime = this.youtubeCurrentTime(payload);
+    if (typeof currentTime === 'number' && Number.isFinite(currentTime)) {
+      this.youtubePositions.set(role, currentTime);
+    }
+  }
+
+  private youtubeCurrentTime(payload: YoutubePlayerMessage): number | undefined {
+    return payload.event === 'infoDelivery' && typeof payload.info.currentTime === 'number'
+      ? payload.info.currentTime
+      : undefined;
+  }
+
+  private youtubeState(payload: YoutubePlayerMessage): number | null {
+    return payload.event === 'onStateChange'
+      ? payload.info
+      : typeof payload.info.playerState === 'number' ? payload.info.playerState : null;
   }
 
   private itemSummary(item: PlayerItem | null | undefined): Record<string, unknown> | null {

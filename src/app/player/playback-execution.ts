@@ -21,24 +21,112 @@ export type PlaybackPhase =
   | 'ERROR';
 
 export type RendererEvent =
-  | { type: 'READY' }
-  | { type: 'PLAYING'; positionSeconds?: number }
-  | { type: 'PAUSED'; positionSeconds?: number }
-  | { type: 'ENDED' }
-  | { type: 'ERROR' };
+  | RendererEventIdentity & { type: 'READY' }
+  | RendererEventIdentity & { type: 'PLAYING'; positionSeconds?: number }
+  | RendererEventIdentity & { type: 'PAUSED'; positionSeconds?: number }
+  | RendererEventIdentity & { type: 'ENDED' }
+  | RendererEventIdentity & { type: 'ERROR' };
+
+export interface RendererEventIdentity {
+  role: PlaybackRole;
+  generation: number;
+  sourceId?: number;
+}
+
+export type ExecutionSegmentType = 'MAIN' | 'BREAK';
+
+export interface ExecutionSegment {
+  type: ExecutionSegmentType;
+  role: PlaybackRole;
+  item: PlayerItem | null;
+  index: number;
+  sourceId?: number;
+  generation: number;
+  resumeStrategy: 'PERSIST' | 'RESTART' | 'SNAPSHOT';
+}
+
+export interface GlobalPlayhead {
+  activeSegment: ExecutionSegmentType;
+  mainIndex: number;
+  breakIndex: number;
+  mainPositionSeconds: number;
+}
 
 export interface PlaybackExecutionHost {
-  setCurrent(item: PlayerItem | null, role: PlaybackRole, generation: number): void;
-  revealMedia(): void;
-  hideMedia(): void;
-  pauseRenderer(): void;
-  playRenderer(seekSeconds: number): void;
-  restartRenderer(): void;
-  fadeAudioOut(durationMs: number): void;
-  rendererPositionSeconds(): number | null;
+  setSegment(segment: ExecutionSegment): void;
+  activateLayer(role: PlaybackRole): void;
+  revealLayer(role: PlaybackRole): void;
+  hideLayer(role: PlaybackRole): void;
+  clearLayer(role: PlaybackRole): void;
+  pauseRenderer(role: PlaybackRole): void;
+  playRenderer(role: PlaybackRole, seekSeconds: number): void;
+  restartRenderer(role: PlaybackRole): void;
+  fadeAudioOut(role: PlaybackRole, durationMs: number): void;
+  rendererPositionSeconds(role: PlaybackRole): number | null;
   mediaEnded(): void;
   log(message: string, payload?: unknown): void;
   warn(message: string, payload?: unknown): void;
+}
+
+export class ExecutionTimeline {
+  readonly mainItems: PlayerItem[];
+  readonly interruptions: PlayerInterruption[];
+  mainIndex = 0;
+  breakQueueIndex = 0;
+
+  constructor(mainItems: PlayerItem[], interruptions: PlayerInterruption[]) {
+    this.mainItems = [...mainItems].sort((first, second) => first.ordem - second.ordem);
+    this.interruptions = [...interruptions];
+  }
+
+  currentMain(): PlayerItem | null {
+    return this.mainItems[this.mainIndex] ?? null;
+  }
+
+  advanceMain(): PlayerItem | null {
+    if (!this.mainItems.length) {
+      return null;
+    }
+    this.mainIndex = (this.mainIndex + 1) % this.mainItems.length;
+    return this.currentMain();
+  }
+
+  previousMain(): PlayerItem | null {
+    if (!this.mainItems.length) {
+      return null;
+    }
+    this.mainIndex = (this.mainIndex - 1 + this.mainItems.length) % this.mainItems.length;
+    return this.currentMain();
+  }
+
+  intervalQueue(): PlayerInterruption[] {
+    return this.interruptions
+      .filter((item) => item.tipoAgendamento === 'INTERVALO' && item.itens?.length)
+      .sort((first, second) =>
+        (first.ordem ?? first.prioridade ?? 0) - (second.ordem ?? second.prioridade ?? 0)
+        || first.id - second.id
+      );
+  }
+
+  isNextInterval(interruption: PlayerInterruption): boolean {
+    const queue = this.intervalQueue();
+    if (!queue.length) {
+      return true;
+    }
+    return queue[this.breakQueueIndex % queue.length]?.id === interruption.id;
+  }
+
+  markIntervalExecuted(interruption: PlayerInterruption): void {
+    if (interruption.tipoAgendamento !== 'INTERVALO') {
+      return;
+    }
+    const queue = this.intervalQueue();
+    if (!queue.length) {
+      return;
+    }
+    const index = queue.findIndex((item) => item.id === interruption.id);
+    this.breakQueueIndex = index >= 0 ? (index + 1) % queue.length : this.breakQueueIndex;
+  }
 }
 
 export class PlaybackExecution {
@@ -53,9 +141,10 @@ export class PlaybackExecution {
   remainingUntilNextBreakMs: number | null = null;
 
   private continuousChannel: PlayerContinuousChannel | null = null;
+  private timeline: ExecutionTimeline | null = null;
   private mainItem: PlayerItem | null = null;
   private mainItems: PlayerItem[] = [];
-  private mainResumeSeconds = 0;
+  private mainPositionFallbackSeconds = 0;
   private mainStartedAt = 0;
   private lastMainResumeAt = 0;
   private lastInterruptionEndedAt = 0;
@@ -70,10 +159,12 @@ export class PlaybackExecution {
   private interruptionTimerDueAt = 0;
   private pausedSnapshot: PausedSnapshot | null = null;
   private generation = 0;
+  private mainRendererGeneration = 0;
+  private breakRendererGeneration = 0;
   private timerGeneration = 0;
   private channelProgramSignature: string | null = null;
   private youtubeLoadTimer?: number;
-  private youtubePlaybackGeneration = 0;
+  private readonly youtubePlaybackGenerations = new Map<PlaybackRole, number>();
 
   constructor(private readonly host: PlaybackExecutionHost) {}
 
@@ -127,48 +218,67 @@ export class PlaybackExecution {
   }
 
   onImageLoaded(): void {
-    this.onRendererEvent({ type: 'READY' });
+    this.onRendererEvent(this.rendererEvent('READY', this.role));
   }
 
   onVideoReady(): void {
-    this.onRendererEvent({ type: 'READY' });
+    this.onRendererEvent(this.rendererEvent('READY', this.role));
   }
 
-  onExternalLoaded(): void {
-    const loadGeneration = this.generation;
+  onExternalLoaded(role: PlaybackRole = this.role): void {
+    const loadGeneration = this.generationForRole(role);
     const resumeSeconds = this.currentYoutubeResumeSeconds();
     this.host.log('youtube loaded', {
       ...this.summary(),
+      role,
       resumeSeconds,
       generation: loadGeneration
     });
     this.clearYoutubeLoadTimer();
     this.youtubeLoadTimer = window.setTimeout(() => {
       this.youtubeLoadTimer = undefined;
-      this.handleExternalReady(resumeSeconds, loadGeneration);
+      this.handleExternalReady(role, resumeSeconds, loadGeneration);
     }, YOUTUBE_LOAD_SETTLE_MS);
   }
 
-  onExternalEnded(): void {
-    this.onRendererEvent({ type: 'ENDED' });
+  onExternalEnded(role: PlaybackRole = this.role): void {
+    this.onRendererEvent(this.rendererEvent('ENDED', role));
   }
 
   onMediaEnded(): void {
-    this.onRendererEvent({ type: 'ENDED' });
+    this.onRendererEvent(this.rendererEvent('ENDED', this.role));
   }
 
   onMediaError(): void {
-    this.onRendererEvent({ type: 'ERROR' });
+    this.onRendererEvent(this.rendererEvent('ERROR', this.role));
   }
 
   onRendererEvent(event: RendererEvent): void {
+    if (!this.isCurrentRendererEvent(event)) {
+      this.host.log('renderer event ignored because token is stale', {
+        event,
+        mainRendererToken: this.mainRendererGeneration,
+        breakRendererToken: this.breakRendererGeneration,
+        activeRole: this.role
+      });
+      return;
+    }
+    if (event.role !== this.role && event.type !== 'PAUSED') {
+      this.host.log('renderer event ignored because layer is not active', {
+        event,
+        activeRole: this.role,
+        phase: this.phase
+      });
+      return;
+    }
     if (event.type === 'READY') {
-      this.handleRendererReady();
+      this.handleRendererReady(event.role);
       return;
     }
     if (event.type === 'ENDED') {
-      if (this.role === 'MAIN') {
-        this.mainResumeSeconds = 0;
+      if (event.role === 'MAIN') {
+        this.mainPositionFallbackSeconds = 0;
+        this.host.log('timeline main ended', this.summary());
       }
       this.host.log('renderer ended', this.summary());
       this.startTransition();
@@ -180,12 +290,12 @@ export class PlaybackExecution {
       this.startTransition();
       return;
     }
-    if (event.type === 'PAUSED' && event.positionSeconds !== undefined && this.role === 'MAIN') {
-      this.mainResumeSeconds = Math.max(0, event.positionSeconds);
+    if (event.type === 'PAUSED' && event.positionSeconds !== undefined && event.role === 'MAIN') {
+      this.mainPositionFallbackSeconds = Math.max(0, event.positionSeconds);
     }
     if (event.type === 'PAUSED' && this.status === 'RUNNING') {
       this.host.log('renderer native pause ignored because execution is running', this.summary());
-      this.host.playRenderer(this.currentYoutubeResumeSeconds());
+      this.host.playRenderer(event.role, 0);
     }
   }
 
@@ -202,7 +312,7 @@ export class PlaybackExecution {
     if (snapshot?.wasTransitioning && snapshot.transitionRemainingMs !== null) {
       this.scheduleTransition(snapshot.transitionRemainingMs);
     }
-    this.host.playRenderer(this.currentYoutubeResumeSeconds());
+    this.host.playRenderer(this.role, 0);
     if (snapshot?.mediaRemainingMs !== null && snapshot?.mediaRemainingMs !== undefined) {
       this.scheduleMediaTimer(snapshot.mediaRemainingMs);
     }
@@ -230,7 +340,7 @@ export class PlaybackExecution {
     this.clearMediaTimer();
     this.clearInterruptionTimer();
     this.clearTransitionTimer();
-    this.host.pauseRenderer();
+    this.host.pauseRenderer(this.role);
     this.status = 'PAUSED';
   }
 
@@ -259,7 +369,7 @@ export class PlaybackExecution {
     if (this.isContinuousMain()) {
       this.currentMainIndex = this.previousIndex(this.mainItems, this.currentMainIndex);
       this.mainItem = this.mainItems[this.currentMainIndex] ?? null;
-      this.mainResumeSeconds = 0;
+      this.mainPositionFallbackSeconds = 0;
       this.setCurrent(this.mainItem, 'MAIN');
       return;
     }
@@ -269,15 +379,15 @@ export class PlaybackExecution {
 
   restart(): void {
     this.clearMediaTimer();
-    this.mainResumeSeconds = this.role === 'MAIN' ? 0 : this.mainResumeSeconds;
+    this.mainPositionFallbackSeconds = this.role === 'MAIN' ? 0 : this.mainPositionFallbackSeconds;
     this.remainingDurationMs = null;
-    this.host.restartRenderer();
+    this.host.restartRenderer(this.role);
     if (this.currentItem?.midia.tipo === 'IMAGEM') {
       this.onImageLoaded();
     } else if (this.currentItem?.midia.tipo === 'VIDEO') {
       this.scheduleVideoTimer();
     } else if (this.currentItem?.midia.tipo === 'FONTE_EXTERNA') {
-      this.host.playRenderer(0);
+      this.host.playRenderer(this.role, 0);
       this.scheduleExternalTimer();
     }
   }
@@ -294,11 +404,13 @@ export class PlaybackExecution {
     this.timerGeneration += 1;
     this.status = 'STOPPED';
     this.phase = 'INITIALIZING';
+    this.host.clearLayer('MAIN');
+    this.host.clearLayer('INTERRUPTION');
   }
 
   currentYoutubeResumeSeconds(): number {
-    return this.role === 'MAIN' && this.mainResumeSeconds > 0
-      ? Math.floor(this.mainResumeSeconds)
+    return this.role === 'MAIN' && this.mainPositionFallbackSeconds > 0
+      ? Math.floor(this.mainPositionFallbackSeconds)
       : 0;
   }
 
@@ -311,7 +423,9 @@ export class PlaybackExecution {
       currentIndex: this.currentIndex,
       current: this.itemSummary(this.currentItem),
       main: this.itemSummary(this.mainItem),
-      mainResumeSeconds: this.mainResumeSeconds,
+      mainPositionFallbackSeconds: this.mainPositionFallbackSeconds,
+      mainRendererToken: this.mainRendererGeneration,
+      breakRendererToken: this.breakRendererGeneration,
       remainingDurationMs: this.remainingDurationMs,
       remainingUntilNextBreakMs: this.remainingUntilNextBreakMs,
       currentBreakIndex: this.currentBreakIndex,
@@ -352,20 +466,21 @@ export class PlaybackExecution {
     this.applyPlaylistItems(plan.itens ?? value.itens);
   }
 
-  private handleRendererReady(): void {
+  private handleRendererReady(role: PlaybackRole): void {
     this.host.log('renderer ready', {
       ...this.summary(),
-      resumeSeconds: this.mainResumeSeconds
+      role,
+      resumeSeconds: this.mainPositionFallbackSeconds
     });
-    this.host.revealMedia();
+    this.host.revealLayer(role);
     this.clearMediaTimer();
     if (this.status !== 'RUNNING') {
-      this.host.pauseRenderer();
+      this.host.pauseRenderer(role);
       this.remainingDurationMs = this.defaultCurrentDurationMs();
       return;
     }
-    this.host.playRenderer(this.role === 'MAIN' ? this.mainResumeSeconds : 0);
-    if (this.isContinuousMain()) {
+    this.host.playRenderer(role, role === 'MAIN' ? this.mainPositionFallbackSeconds : 0);
+    if (this.isContinuousMain() && role === 'MAIN') {
       this.markMainStarted();
       this.scheduleNextInterruption();
       return;
@@ -400,9 +515,9 @@ export class PlaybackExecution {
     this.host.log('transition started', this.summary());
     this.clearMediaTimer();
     this.phase = 'TRANSITION';
-    this.host.hideMedia();
-    this.host.fadeAudioOut(TRANSITION_DURATION_MS);
-    this.host.pauseRenderer();
+    this.host.hideLayer(this.role);
+    this.host.fadeAudioOut(this.role, TRANSITION_DURATION_MS);
+    this.host.pauseRenderer(this.role);
     this.scheduleTransition(TRANSITION_DURATION_MS);
   }
 
@@ -463,7 +578,14 @@ export class PlaybackExecution {
   }
 
   private setCurrent(item: PlayerItem | null, role: PlaybackRole): void {
-    this.generation += 1;
+    const previousGeneration = this.generationForRole(role);
+    const generation = previousGeneration + 1;
+    if (role === 'MAIN' || role === 'PLAYLIST') {
+      this.mainRendererGeneration = generation;
+    } else {
+      this.breakRendererGeneration = generation;
+    }
+    this.generation = Math.max(this.generation + 1, generation);
     this.clearMediaTimer();
     this.clearTransitionTimer();
     this.clearYoutubeLoadTimer();
@@ -471,7 +593,15 @@ export class PlaybackExecution {
     this.role = role;
     this.phase = role === 'INTERRUPTION' ? 'BREAK' : 'MAIN';
     this.remainingDurationMs = null;
-    this.host.setCurrent(item, role, this.generation);
+    this.host.setSegment({
+      type: role === 'INTERRUPTION' ? 'BREAK' : 'MAIN',
+      role,
+      item,
+      index: role === 'INTERRUPTION' ? this.currentIndex : this.currentMainIndex,
+      sourceId: item?.id,
+      generation,
+      resumeStrategy: role === 'MAIN' ? 'PERSIST' : 'RESTART'
+    });
   }
 
   private scheduleVideoTimer(): void {
@@ -507,7 +637,7 @@ export class PlaybackExecution {
       if (generation !== this.timerGeneration || this.isPaused()) {
         return;
       }
-      this.onRendererEvent({ type: 'ENDED' });
+      this.onRendererEvent(this.rendererEvent('ENDED', this.role));
     }, delayMs);
   }
 
@@ -546,12 +676,13 @@ export class PlaybackExecution {
     this.role = 'MAIN';
     this.mainItem = channel.fontePrincipal;
     this.mainItems = [channel.fontePrincipal];
+    this.timeline = new ExecutionTimeline(this.mainItems, channel.interrupcoes);
     this.currentMainIndex = 0;
     this.returnContext = null;
     this.currentBreakIndex = 0;
     this.activeItems = [channel.fontePrincipal];
     this.currentIndex = 0;
-    this.mainResumeSeconds = 0;
+    this.mainPositionFallbackSeconds = 0;
     this.mainStartedAt = 0;
     this.lastMainResumeAt = Date.now();
     this.setCurrent(channel.fontePrincipal, 'MAIN');
@@ -568,12 +699,14 @@ export class PlaybackExecution {
       interrupcoes: blocos
     });
     this.mainItems = orderedBases;
+    this.timeline = new ExecutionTimeline(orderedBases, blocos);
     this.currentMainIndex = 0;
   }
 
   private refreshChannelProgram(bases: PlayerItem[], blocos: PlayerInterruption[]): void {
     const orderedBases = [...bases].sort((first, second) => first.ordem - second.ordem);
     this.mainItems = orderedBases;
+    this.timeline = new ExecutionTimeline(orderedBases, blocos);
     const currentMainIndex = orderedBases.findIndex((item) => item.id === this.mainItem?.id);
     this.currentMainIndex = currentMainIndex >= 0 ? currentMainIndex : this.currentMainIndex;
     if (currentMainIndex >= 0) {
@@ -609,6 +742,10 @@ export class PlaybackExecution {
 
   private scheduleNextInterruption(): void {
     this.clearInterruptionTimer();
+    if (this.status !== 'RUNNING' || this.role !== 'MAIN' || this.phase !== 'MAIN') {
+      this.host.log('interruption scheduler skipped outside active main', this.summary());
+      return;
+    }
     if (!this.continuousChannel?.interrupcoes?.length) {
       this.host.log('no interruptions to schedule');
       return;
@@ -697,7 +834,7 @@ export class PlaybackExecution {
       interruption: this.interruptionSummary(interruption),
       currentMain: this.itemSummary(this.mainItem),
       currentPlayback: this.itemSummary(this.currentItem),
-      mainResumeSeconds: this.mainResumeSeconds,
+      mainPositionFallbackSeconds: this.mainPositionFallbackSeconds,
       returnContext: this.returnContext
     });
     if (!this.returnContext) {
@@ -713,33 +850,52 @@ export class PlaybackExecution {
   }
 
   private pauseMain(): void {
-    const rendererPosition = this.host.rendererPositionSeconds();
-    const elapsed = rendererPosition ?? ((Date.now() - this.lastMainResumeAt) / 1000);
-    this.mainResumeSeconds = Math.max(0, rendererPosition ?? (this.mainResumeSeconds + elapsed));
+    const rendererPosition = this.host.rendererPositionSeconds('MAIN');
+    const elapsed = (Date.now() - this.lastMainResumeAt) / 1000;
+    this.mainPositionFallbackSeconds = Math.max(
+      0,
+      rendererPosition ?? (this.mainPositionFallbackSeconds + elapsed)
+    );
     this.host.log('main paused', {
       elapsed,
-      mainResumeSeconds: this.mainResumeSeconds,
+      mainPositionFallbackSeconds: this.mainPositionFallbackSeconds,
       main: this.itemSummary(this.mainItem),
-      rendererPosition
+      rendererPosition,
+      fallbackUsed: rendererPosition === null
     });
-    this.host.pauseRenderer();
+    this.host.pauseRenderer('MAIN');
+    this.host.hideLayer('MAIN');
   }
 
   private resumeMain(): void {
     this.host.log('main resume requested', {
       main: this.itemSummary(this.mainItem),
-      mainResumeSeconds: this.mainResumeSeconds,
+      mainPositionFallbackSeconds: this.mainPositionFallbackSeconds,
       returnContext: this.returnContext
     });
     this.clearMediaTimer();
     this.lastInterruptionEndedAt = Date.now();
+    this.host.hideLayer('INTERRUPTION');
+    this.host.clearLayer('INTERRUPTION');
     if (this.returnContext?.kind === 'MAIN_FINISHED_BEFORE_BREAK') {
       this.advanceMainIndex();
+      this.returnContext = null;
+      this.activeItems = this.mainItem ? [this.mainItem] : [];
+      this.currentIndex = 0;
+      this.setCurrent(this.mainItem, 'MAIN');
+      return;
     }
     this.returnContext = null;
     this.activeItems = this.mainItem ? [this.mainItem] : [];
     this.currentIndex = 0;
-    this.setCurrent(this.mainItem, 'MAIN');
+    this.currentItem = this.mainItem;
+    this.role = 'MAIN';
+    this.phase = 'MAIN';
+    this.host.activateLayer('MAIN');
+    this.host.revealLayer('MAIN');
+    this.host.playRenderer('MAIN', 0);
+    this.markMainStarted();
+    this.scheduleNextInterruption();
   }
 
   private advanceMainAfterNaturalEnd(): void {
@@ -766,36 +922,49 @@ export class PlaybackExecution {
     }
     this.currentMainIndex = (this.currentMainIndex + 1) % this.mainItems.length;
     this.mainItem = this.mainItems[this.currentMainIndex];
-    this.mainResumeSeconds = 0;
+    this.mainPositionFallbackSeconds = 0;
+    if (this.timeline) {
+      this.timeline.mainIndex = this.currentMainIndex;
+    }
     this.host.log('main index advanced', {
       mainIndex: this.currentMainIndex,
       main: this.itemSummary(this.mainItem)
     });
   }
 
-  private handleExternalReady(resumeSeconds: number, loadGeneration: number): void {
-    if (loadGeneration !== this.generation || this.currentItem?.midia.tipo !== 'FONTE_EXTERNA') {
+  private handleExternalReady(role: PlaybackRole, resumeSeconds: number, loadGeneration: number): void {
+    const item = this.itemForRole(role);
+    if (loadGeneration !== this.generationForRole(role) || item?.midia.tipo !== 'FONTE_EXTERNA') {
       this.host.log('youtube ready ignored because generation changed', {
+        role,
         loadGeneration,
-        currentGeneration: this.generation,
-        current: this.itemSummary(this.currentItem)
+        currentGeneration: this.generationForRole(role),
+        current: this.itemSummary(item)
       });
       return;
     }
-    if (this.youtubePlaybackGeneration === loadGeneration) {
+    if (role !== this.role) {
+      this.host.log('youtube ready ignored because layer is not active', {
+        role,
+        activeRole: this.role,
+        loadGeneration
+      });
       return;
     }
-    this.youtubePlaybackGeneration = loadGeneration;
+    if (this.youtubePlaybackGenerations.get(role) === loadGeneration) {
+      return;
+    }
+    this.youtubePlaybackGenerations.set(role, loadGeneration);
     if (this.status === 'RUNNING') {
-      this.host.playRenderer(resumeSeconds);
+      this.host.playRenderer(role, resumeSeconds);
     }
-    this.host.revealMedia();
+    this.host.revealLayer(role);
     if (this.isPaused()) {
-      this.host.pauseRenderer();
-      this.remainingDurationMs = Math.max(1, this.currentItem?.duracaoSegundos ?? DEFAULT_YOUTUBE_VIDEO_SECONDS) * 1000;
+      this.host.pauseRenderer(role);
+      this.remainingDurationMs = Math.max(1, item?.duracaoSegundos ?? DEFAULT_YOUTUBE_VIDEO_SECONDS) * 1000;
       return;
     }
-    if (this.isContinuousMain()) {
+    if (this.isContinuousMain() && role === 'MAIN') {
       this.markMainStarted();
       this.scheduleNextInterruption();
       return;
@@ -841,20 +1010,11 @@ export class PlaybackExecution {
   }
 
   private intervalInterruptionQueue(): PlayerInterruption[] {
-    return [...(this.continuousChannel?.interrupcoes ?? [])]
-      .filter((item) => item.tipoAgendamento === 'INTERVALO' && item.itens?.length)
-      .sort((first, second) =>
-        (first.ordem ?? first.prioridade ?? 0) - (second.ordem ?? second.prioridade ?? 0)
-        || first.id - second.id
-      );
+    return this.timeline?.intervalQueue() ?? [];
   }
 
   private isNextIntervalInterruption(interruption: PlayerInterruption): boolean {
-    const queue = this.intervalInterruptionQueue();
-    if (!queue.length) {
-      return true;
-    }
-    return queue[this.currentBreakIndex % queue.length]?.id === interruption.id;
+    return this.timeline?.isNextInterval(interruption) ?? true;
   }
 
   private markIntervalInterruptionExecuted(interruption: PlayerInterruption): void {
@@ -865,8 +1025,8 @@ export class PlaybackExecution {
     if (!queue.length) {
       return;
     }
-    const index = queue.findIndex((item) => item.id === interruption.id);
-    this.currentBreakIndex = index >= 0 ? (index + 1) % queue.length : this.currentBreakIndex;
+    this.timeline?.markIntervalExecuted(interruption);
+    this.currentBreakIndex = this.timeline?.breakQueueIndex ?? this.currentBreakIndex;
     this.host.log('interval interruption queue advanced', {
       executed: interruption.id,
       nextIndex: this.currentBreakIndex,
@@ -903,6 +1063,35 @@ export class PlaybackExecution {
 
   private isPaused(): boolean {
     return this.status === 'PAUSED';
+  }
+
+  private rendererEvent(type: RendererEvent['type'], role: PlaybackRole): RendererEvent {
+    return {
+      type,
+      role,
+      generation: this.generationForRole(role),
+      sourceId: this.itemForRole(role)?.id
+    } as RendererEvent;
+  }
+
+  private isCurrentRendererEvent(event: RendererEvent): boolean {
+    const expectedGeneration = this.generationForRole(event.role);
+    const currentItem = this.itemForRole(event.role);
+    return event.generation === expectedGeneration
+      && (event.sourceId === undefined || event.sourceId === currentItem?.id);
+  }
+
+  private generationForRole(role: PlaybackRole): number {
+    return role === 'INTERRUPTION'
+      ? this.breakRendererGeneration
+      : this.mainRendererGeneration;
+  }
+
+  private itemForRole(role: PlaybackRole): PlayerItem | null {
+    if (role === 'INTERRUPTION') {
+      return this.role === 'INTERRUPTION' ? this.currentItem : this.activeItems[this.currentIndex] ?? null;
+    }
+    return role === 'MAIN' ? this.mainItem : this.currentItem;
   }
 
   private previousIndex(items: PlayerItem[], index: number): number {
