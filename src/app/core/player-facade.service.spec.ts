@@ -164,6 +164,23 @@ describe('PlayerFacadeService', () => {
     ]);
   }));
 
+  it('suspende a reprodução sem remover a credencial e retoma após a liberação', fakeAsync(() => {
+    storage.getCredential.and.returnValue('credencial');
+    api.getConfiguration.and.returnValue(of(configuration(true)));
+    service.start();
+    tick();
+    expect(service.configuration()).not.toBeNull();
+    api.getConfiguration.and.returnValue(throwError(() => new HttpErrorResponse({ status: 403 })));
+    tick(1000);
+    expect(service.configuration()).toBeNull();
+    expect(service.state()).toBe('MODULO_SUSPENSO');
+    expect(storage.reset).not.toHaveBeenCalled();
+    api.getConfiguration.and.returnValue(of(configuration(true)));
+    tick(1000);
+    expect(service.configuration()).not.toBeNull();
+    expect(api.getConfiguration.calls.mostRecent().args).toEqual(['credencial', undefined, undefined]);
+  }));
+
   it('remove credencial inválida e retorna ao fluxo de ativação', fakeAsync(() => {
     storage.getCredential.and.returnValue('invalida');
     api.getConfiguration.and.returnValue(

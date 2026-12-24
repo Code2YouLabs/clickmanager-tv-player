@@ -5,6 +5,7 @@ export type PlayerVisualState =
   | 'SINCRONIZANDO'
   | 'SEM_CONTEUDO'
   | 'REPRODUZINDO'
+  | 'MODULO_SUSPENSO'
   | 'CONEXAO_INDISPONIVEL'
   | 'DISPOSITIVO_INVALIDO'
   | 'ERRO';

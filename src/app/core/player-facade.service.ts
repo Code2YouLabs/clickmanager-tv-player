@@ -1,6 +1,6 @@
 import { HttpErrorResponse } from '@angular/common/http';
 import { Injectable, OnDestroy, signal } from '@angular/core';
-import { EMPTY, Subscription, catchError, exhaustMap, timer } from 'rxjs';
+import { EMPTY, Subscription, catchError, exhaustMap, filter, timer } from 'rxjs';
 import { DeviceStorageService } from './device-storage.service';
 import { PlayerApiService } from './player-api.service';
 import {
@@ -26,6 +26,7 @@ export class PlayerFacadeService implements OnDestroy {
   private currentMediaId?: number;
   private lastSynchronization?: string;
   private invalidating = false;
+  private revisaoSuspensao = 0;
 
   constructor(
     private readonly api: PlayerApiService,
@@ -146,13 +147,14 @@ export class PlayerFacadeService implements OnDestroy {
       .pipe(
         exhaustMap(() => {
           const versions = this.versionsForNextSync();
+          const revisao = this.revisaoSuspensao;
           return this.api
             .getConfiguration(
               credential,
               versions.configurationVersion,
               versions.playlistVersion
             )
-            .pipe(catchError((error) => this.handleAuthenticatedError(error)));
+            .pipe(filter(() => revisao === this.revisaoSuspensao), catchError((error) => this.handleAuthenticatedError(error)));
         })
       )
       .subscribe((response) => this.handleConfiguration(response));
@@ -279,9 +281,16 @@ export class PlayerFacadeService implements OnDestroy {
   private handleAuthenticatedError(error: unknown) {
     if (error instanceof HttpErrorResponse && error.status === 401) {
       this.invalidateCredential();
+    } else if (error instanceof HttpErrorResponse && error.status === 403) {
+      // A suspensão não desvincula o dispositivo; descarta a configuração e continua consultando.
+      this.revisaoSuspensao++;
+      this.configuration.set(null);
+      this.currentMediaId = undefined;
+      this.connectionUnavailable.set(false);
+      this.state.set('MODULO_SUSPENSO');
     } else {
       this.connectionUnavailable.set(true);
-      if (!this.configuration()) {
+      if (!this.configuration() && this.state() !== 'MODULO_SUSPENSO') {
         this.state.set('CONEXAO_INDISPONIVEL');
       }
     }
