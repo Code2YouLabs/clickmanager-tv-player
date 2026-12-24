@@ -270,7 +270,7 @@ export class PlaybackComponent implements OnDestroy {
 
   private setSegment(segment: ExecutionSegment): void {
     const { item, role, generation } = segment;
-    this.clearRendererTimers(role);
+    this.clearRendererTimers();
     this.clearAudioFadeTimers();
     this.setVideo(role, undefined);
     this.setYoutubeFrame(role, undefined);
@@ -339,7 +339,7 @@ export class PlaybackComponent implements OnDestroy {
   }
 
   private clearLayer(role: PlaybackRole): void {
-    this.clearRendererTimers(role);
+    this.clearRendererTimers();
     this.setVideo(role, undefined);
     this.setYoutubeFrame(role, undefined);
     this.youtubePositions.delete(role);
@@ -535,7 +535,7 @@ export class PlaybackComponent implements OnDestroy {
     this.rendererTimers.push(timer);
   }
 
-  private clearRendererTimers(_role?: PlaybackRole): void {
+  private clearRendererTimers(): void {
     this.rendererTimers.forEach((timer) => window.clearTimeout(timer));
     this.rendererTimers = [];
   }

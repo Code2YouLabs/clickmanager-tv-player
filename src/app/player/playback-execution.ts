@@ -606,7 +606,6 @@ export class PlaybackExecution {
 
   private scheduleVideoTimer(): void {
     this.clearMediaTimer();
-    const generation = this.timerGeneration;
     const duration = this.currentItem?.duracaoSegundos;
     if (duration && duration > 0) {
       this.scheduleMediaTimer(duration * 1000);
