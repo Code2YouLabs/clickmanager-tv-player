@@ -1,32 +1,110 @@
 <section class="playback-stage" aria-live="off">
-  @if (currentItem; as item) {
-    @if (item.midia.tipo === 'IMAGEM') {
+  @if (mainItem; as item) {
+    <div class="playback-layer playback-layer-main" [class.layer-visible]="mainVisible">
+      @if (item.midia.tipo === 'IMAGEM') {
       <img
         class="media"
-        [class.media-visible]="mediaVisible"
-        [src]="mediaUrl"
+        [class.media-visible]="mainVisible"
+        [src]="mainMediaUrl"
         [alt]="item.midia.nome"
         draggable="false"
-        (load)="onImageLoaded()"
-        (error)="onMediaError()"
+        (load)="onImageLoaded('MAIN')"
+        (error)="onMediaError('MAIN')"
       >
-    } @else {
+    } @else if (item.midia.tipo === 'VIDEO') {
       <video
         #video
         class="media"
-        [class.media-visible]="mediaVisible"
-        [src]="mediaUrl"
+        [class.media-visible]="mainVisible"
+        [src]="mainMediaUrl"
         [attr.aria-label]="item.midia.nome"
         autoplay
-        muted
         playsinline
         preload="auto"
-        (loadedmetadata)="onVideoReady(video)"
-        (ended)="onVideoEnded()"
-        (error)="onMediaError()"
+        (loadedmetadata)="onVideoReady(video, 'MAIN')"
+        (ended)="onVideoEnded('MAIN')"
+        (error)="onMediaError('MAIN')"
       ></video>
+    } @else {
+      @if (mainYoutubeUrl) {
+        <div class="youtube-frame-shell">
+        <iframe
+          #youtubeFrame
+          class="media"
+          [class.media-visible]="mainVisible"
+          [src]="mainYoutubeUrl"
+          [title]="item.midia.nome"
+          allow="autoplay; encrypted-media; fullscreen; picture-in-picture"
+          referrerpolicy="strict-origin-when-cross-origin"
+          (load)="onYoutubeLoaded(youtubeFrame, 'MAIN')"
+          (error)="onMediaError('MAIN')"
+        ></iframe>
+        <div class="youtube-interaction-shield" aria-hidden="true"></div>
+        </div>
+      } @else {
+        <div class="empty-frame"></div>
+      }
     }
-  } @else {
-    <div class="empty-frame"></div>
+    </div>
   }
+  @if (breakItem; as item) {
+    <div class="playback-layer playback-layer-break" [class.layer-visible]="breakVisible">
+      @if (item.midia.tipo === 'IMAGEM') {
+        <img
+          class="media"
+          [class.media-visible]="breakVisible"
+          [src]="breakMediaUrl"
+          [alt]="item.midia.nome"
+          draggable="false"
+          (load)="onImageLoaded('INTERRUPTION')"
+          (error)="onMediaError('INTERRUPTION')"
+        >
+      } @else if (item.midia.tipo === 'VIDEO') {
+        <video
+          #breakVideo
+          class="media"
+          [class.media-visible]="breakVisible"
+          [src]="breakMediaUrl"
+          [attr.aria-label]="item.midia.nome"
+          autoplay
+          playsinline
+          preload="auto"
+          (loadedmetadata)="onVideoReady(breakVideo, 'INTERRUPTION')"
+          (ended)="onVideoEnded('INTERRUPTION')"
+          (error)="onMediaError('INTERRUPTION')"
+        ></video>
+      } @else {
+        @if (breakYoutubeUrl) {
+          <div class="youtube-frame-shell">
+          <iframe
+            #breakYoutubeFrame
+            class="media"
+            [class.media-visible]="breakVisible"
+            [src]="breakYoutubeUrl"
+            [title]="item.midia.nome"
+            allow="autoplay; encrypted-media; fullscreen; picture-in-picture"
+            referrerpolicy="strict-origin-when-cross-origin"
+            (load)="onYoutubeLoaded(breakYoutubeFrame, 'INTERRUPTION')"
+            (error)="onMediaError('INTERRUPTION')"
+          ></iframe>
+          <div class="youtube-interaction-shield" aria-hidden="true"></div>
+          </div>
+        } @else {
+          <div class="empty-frame"></div>
+        }
+      }
+    </div>
+  } @else {
+    @if (!mainItem) {
+      <div class="empty-frame"></div>
+    }
+  }
+  <nav class="playback-controls" aria-label="Controles de reprodução ClickTV">
+    <button class="control-button" type="button" title="Anterior" aria-label="Anterior" (click)="previous()">⏮</button>
+    <button class="control-button control-button-primary" type="button" [title]="isPaused ? 'Reproduzir' : 'Pausar'" [attr.aria-label]="isPaused ? 'Reproduzir' : 'Pausar'" (click)="togglePlayPause()">
+      {{ isPaused ? '▶' : '⏸' }}
+    </button>
+    <button class="control-button" type="button" title="Próximo" aria-label="Próximo" (click)="next()">⏭</button>
+    <button class="control-button" type="button" title="Reiniciar" aria-label="Reiniciar" (click)="restart()">↻</button>
+  </nav>
 </section>

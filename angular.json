@@ -82,6 +82,9 @@
         },
         "serve": {
           "builder": "@angular/build:dev-server",
+          "options": {
+            "port": 4400
+          },
           "configurations": {
             "production": {
               "buildTarget": "clickmanager-tv-player:build:production"

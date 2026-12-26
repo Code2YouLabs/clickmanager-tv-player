@@ -149,6 +149,38 @@ describe('PlayerFacadeService', () => {
     ]);
   }));
 
+  it('renova configuração quando URL de bloco de canal está perto de expirar', fakeAsync(() => {
+    storage.getCredential.and.returnValue('credencial');
+    api.getConfiguration.and.returnValue(of(channelConfigurationWithExpiringBlockUrl()));
+
+    service.start();
+    tick();
+    tick(1000);
+
+    expect(api.getConfiguration.calls.mostRecent().args).toEqual([
+      'credencial',
+      undefined,
+      undefined
+    ]);
+  }));
+
+  it('suspende a reprodução sem remover a credencial e retoma após a liberação', fakeAsync(() => {
+    storage.getCredential.and.returnValue('credencial');
+    api.getConfiguration.and.returnValue(of(configuration(true)));
+    service.start();
+    tick();
+    expect(service.configuration()).not.toBeNull();
+    api.getConfiguration.and.returnValue(throwError(() => new HttpErrorResponse({ status: 403 })));
+    tick(1000);
+    expect(service.configuration()).toBeNull();
+    expect(service.state()).toBe('MODULO_SUSPENSO');
+    expect(storage.reset).not.toHaveBeenCalled();
+    api.getConfiguration.and.returnValue(of(configuration(true)));
+    tick(1000);
+    expect(service.configuration()).not.toBeNull();
+    expect(api.getConfiguration.calls.mostRecent().args).toEqual(['credencial', undefined, undefined]);
+  }));
+
   it('remove credencial inválida e retorna ao fluxo de ativação', fakeAsync(() => {
     storage.getCredential.and.returnValue('invalida');
     api.getConfiguration.and.returnValue(
@@ -219,6 +251,53 @@ describe('PlayerFacadeService', () => {
         item(2, 2, 'VIDEO', null),
         item(1, 1, 'IMAGEM', 5)
       ]
+    };
+  }
+
+  function channelConfigurationWithExpiringBlockUrl(): PlayerConfiguration {
+    const base = item(1, 1, 'VIDEO', null);
+    const blockItem = item(2, 1, 'IMAGEM', 5);
+    blockItem.midia.urlExpiraEm = new Date(Date.now() + 30_000).toISOString();
+    return {
+      alterada: true,
+      estado: 'CONTEUDO_DISPONIVEL',
+      modo: 'CANAL_CONTINUO',
+      tela: {
+        id: 1,
+        nome: 'TV',
+        orientacao: 'HORIZONTAL',
+        versaoConfiguracao: 4
+      },
+      playlist: null,
+      itens: [],
+      programacao: {
+        id: 3,
+        nome: 'Canal',
+        tipo: 'CANAL',
+        versao: 9,
+        playlist: null,
+        canal: {
+          bases: [base],
+          blocos: [
+            {
+              id: 4,
+              ordem: 0,
+              tipoAgendamento: 'INTERVALO',
+              intervaloSegundos: 60,
+              horarios: [],
+              prioridade: 0,
+              playlist: {
+                id: 5,
+                nome: 'Imagens grafica',
+                orientacao: 'HORIZONTAL',
+                versao: 1
+              },
+              itens: [blockItem]
+            }
+          ],
+          janelaAntecipacaoSegundos: 60
+        }
+      }
     };
   }
 

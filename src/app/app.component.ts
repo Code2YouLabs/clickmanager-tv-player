@@ -52,6 +52,15 @@ export class AppComponent implements OnInit, OnDestroy {
     const orientation = this.player.configuration()?.tela.orientacao;
     return orientation ? `orientation-${orientation.toLowerCase()}` : '';
   });
+  readonly hasPlayback = computed(() => {
+    const configuration = this.player.configuration();
+    return Boolean(
+      configuration?.itens?.length
+      || configuration?.canalContinuo?.fontePrincipal
+      || configuration?.programacao?.canal?.bases?.length
+      || configuration?.programacao?.tipo === 'PLAYLIST'
+    );
+  });
 
   constructor(
     readonly player: PlayerFacadeService,

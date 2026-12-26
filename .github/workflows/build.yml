@@ -176,14 +176,21 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Resolve Docker image name
+        id: docker-image
+        shell: bash
+        run: |
+          owner=$(printf '%s' "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')
+          printf 'name=ghcr.io/%s/clickmanager-tv-player\n' "$owner" >> "$GITHUB_OUTPUT"
+
       - name: Build and publish Docker image
         uses: docker/build-push-action@v6
         with:
           context: .
           push: ${{ github.event_name != 'pull_request' }}
           tags: |
-            ghcr.io/${{ github.repository_owner }}/clickmanager-tv-player:latest
-            ghcr.io/${{ github.repository_owner }}/clickmanager-tv-player:${{ github.sha }}
+            ${{ steps.docker-image.outputs.name }}:latest
+            ${{ steps.docker-image.outputs.name }}:${{ github.sha }}
 
   publish-internal-test:
     if: github.event_name != 'pull_request'

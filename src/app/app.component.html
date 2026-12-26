@@ -8,9 +8,9 @@
     [class.started]="interactionStarted()"
     [class]="orientationClass()"
   >
-  @if (player.configuration()?.itens?.length) {
+  @if (hasPlayback()) {
     <app-playback
-      [items]="player.configuration()!.itens"
+      [configuration]="player.configuration()!"
       (mediaChange)="player.setCurrentMedia($event)"
     />
 
@@ -88,6 +88,12 @@
             <p>Associe uma playlist padrão no ClickManager para começar.</p>
           </div>
         }
+        @case ('MODULO_SUSPENSO') {
+          <div class="status-card">
+            <h1>ClickTV suspenso</h1>
+            <p>A reprodução será retomada quando o acesso for restabelecido.</p>
+          </div>
+        }
         @case ('CONEXAO_INDISPONIVEL') {
           <div class="status-card">
             <span class="state-icon">↻</span>
@@ -126,7 +132,7 @@
     </div>
   }
 
-  @if (nativeAndroidApp || !player.configuration()?.itens?.length) {
+  @if (nativeAndroidApp || !hasPlayback()) {
     <div class="device-controls">
       @if (nativeAndroidApp) {
         <button
@@ -141,7 +147,7 @@
         </button>
       }
 
-      @if (!player.configuration()?.itens?.length) {
+      @if (!hasPlayback()) {
         <button
           class="reset-device"
           type="button"

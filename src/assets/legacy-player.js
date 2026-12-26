@@ -132,6 +132,7 @@
     this.connectionUnavailable = false;
     this.interactionStarted = false;
     this.invalidating = false;
+    this.suspensionRevision = 0;
     this.activationRequestActive = false;
     this.syncRequestActive = false;
     this.heartbeatRequestActive = false;
@@ -280,6 +281,7 @@
     var self = this;
     var url;
     var versions;
+    var revision = this.suspensionRevision;
     if (!this.credential || this.syncRequestActive) {
       return;
     }
@@ -298,7 +300,7 @@
       self.connectionUnavailable = false;
       self.lastSynchronization = new Date().toISOString();
       self.updateConnectionDisplay();
-      if (!response || (response.alterada === false && self.configuration)) {
+      if (revision !== self.suspensionRevision || !response || (response.alterada === false && self.configuration)) {
         return;
       }
       self.handleConfiguration(response);
@@ -395,7 +397,9 @@
     if (item.midia.tipo === 'VIDEO') {
       media = document.createElement('video');
       media.autoplay = true;
-      media.muted = true;
+      media.muted = false;
+      media.defaultMuted = false;
+      media.volume = 1;
       media.setAttribute('playsinline', 'playsinline');
       media.setAttribute('webkit-playsinline', 'webkit-playsinline');
       media.preload = 'auto';
@@ -528,6 +532,19 @@
   LegacyPlayer.prototype.handleAuthenticatedError = function (error) {
     if (error && error.status === 401) {
       this.invalidateCredential();
+      return;
+    }
+    if (error && error.status === 403) {
+      this.suspensionRevision++;
+      this.configuration = null;
+      this.activeItems = [];
+      this.pendingItems = null;
+      this.currentMediaId = null;
+      this.clearMediaTimer();
+      this.clearTransitionTimer();
+      this.connectionUnavailable = false;
+      this.renderStatus('○', 'ClickTV suspenso',
+        'A reprodução será retomada quando o acesso for restabelecido.', null);
       return;
     }
     this.connectionUnavailable = true;

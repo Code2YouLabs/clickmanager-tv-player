@@ -114,7 +114,7 @@ na branch `main`, o pipeline:
 Imagem oficial:
 
 ```text
-ghcr.io/leonardombr89/clickmanager-tv-player:latest
+ghcr.io/code2youlabs/clickmanager-tv-player:latest
 ```
 
 O deploy exige os secrets `SSH_HOST`, `SSH_USER` e `SSH_PRIVATE_KEY`. A

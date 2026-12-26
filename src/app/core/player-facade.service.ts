@@ -1,6 +1,6 @@
 import { HttpErrorResponse } from '@angular/common/http';
 import { Injectable, OnDestroy, signal } from '@angular/core';
-import { EMPTY, Subscription, catchError, exhaustMap, timer } from 'rxjs';
+import { EMPTY, Subscription, catchError, exhaustMap, filter, timer } from 'rxjs';
 import { DeviceStorageService } from './device-storage.service';
 import { PlayerApiService } from './player-api.service';
 import {
@@ -26,6 +26,7 @@ export class PlayerFacadeService implements OnDestroy {
   private currentMediaId?: number;
   private lastSynchronization?: string;
   private invalidating = false;
+  private revisaoSuspensao = 0;
 
   constructor(
     private readonly api: PlayerApiService,
@@ -146,13 +147,14 @@ export class PlayerFacadeService implements OnDestroy {
       .pipe(
         exhaustMap(() => {
           const versions = this.versionsForNextSync();
+          const revisao = this.revisaoSuspensao;
           return this.api
             .getConfiguration(
               credential,
               versions.configurationVersion,
               versions.playlistVersion
             )
-            .pipe(catchError((error) => this.handleAuthenticatedError(error)));
+            .pipe(filter(() => revisao === this.revisaoSuspensao), catchError((error) => this.handleAuthenticatedError(error)));
         })
       )
       .subscribe((response) => this.handleConfiguration(response));
@@ -181,9 +183,47 @@ export class PlayerFacadeService implements OnDestroy {
       ...response,
       itens: [...response.itens].sort((first, second) => first.ordem - second.ordem)
     };
+    console.info('[ClickTV Player]', 'configuration synchronized', {
+      alterada: normalized.alterada,
+      estado: normalized.estado,
+      modo: normalized.modo,
+      telaId: normalized.tela.id,
+      versaoConfiguracao: normalized.tela.versaoConfiguracao,
+      playlistId: normalized.playlist?.id,
+      playlistVersao: normalized.playlist?.versao,
+      itens: normalized.itens.length,
+      programacao: normalized.programacao ? {
+        id: normalized.programacao.id,
+        nome: normalized.programacao.nome,
+        tipo: normalized.programacao.tipo,
+        versao: normalized.programacao.versao,
+        bases: normalized.programacao.canal?.bases.length ?? 0,
+        blocos: normalized.programacao.canal?.blocos.map((bloco) => ({
+          id: bloco.id,
+          ordem: bloco.ordem,
+          playlistId: bloco.playlist?.id,
+          playlistVersao: bloco.playlist?.versao,
+          tipoAgendamento: bloco.tipoAgendamento,
+          intervaloSegundos: bloco.intervaloSegundos,
+          itens: bloco.itens.length,
+          midias: bloco.itens.map((item) => ({
+            itemId: item.id,
+            midiaId: item.midia.id,
+            nome: item.midia.nome,
+            tipo: item.midia.tipo,
+            hasUrl: Boolean(item.midia.url),
+            urlExpiraEm: item.midia.urlExpiraEm
+          }))
+        })) ?? []
+      } : null
+    });
     this.configuration.set(normalized);
+    const hasPlayback = normalized.itens.length > 0
+      || Boolean(normalized.canalContinuo?.fontePrincipal)
+      || Boolean(normalized.programacao?.canal?.bases?.length)
+      || normalized.programacao?.tipo === 'PLAYLIST';
     this.state.set(
-      normalized.estado === 'SEM_CONTEUDO' || normalized.itens.length === 0
+      normalized.estado === 'SEM_CONTEUDO' || !hasPlayback
         ? 'SEM_CONTEUDO'
         : 'REPRODUZINDO'
     );
@@ -206,16 +246,28 @@ export class PlayerFacadeService implements OnDestroy {
   private urlsNeedRenewal(configuration: PlayerConfiguration): boolean {
     const threshold =
       Date.now() + Math.max(120_000, this.runtimeConfig.value.syncIntervalMs * 2);
-    return configuration.itens.some((item) => {
+    return this.allPlaybackItems(configuration).some((item) => {
       const expiration = item.midia.urlExpiraEm;
       return expiration !== null && new Date(expiration).getTime() <= threshold;
     });
+  }
+
+  private allPlaybackItems(configuration: PlayerConfiguration) {
+    return [
+      ...configuration.itens,
+      ...(configuration.canalContinuo?.fontePrincipal ? [configuration.canalContinuo.fontePrincipal] : []),
+      ...(configuration.canalContinuo?.interrupcoes.flatMap((interruption) => interruption.itens) ?? []),
+      ...(configuration.programacao?.canal?.bases ?? []),
+      ...(configuration.programacao?.canal?.blocos.flatMap((bloco) => bloco.itens) ?? [])
+    ];
   }
 
   private heartbeatPayload(): HeartbeatPayload {
     const current = this.configuration();
     return {
       versaoPlayer: '1.0.2',
+      modoReproducao: current?.modo ?? 'PLAYLIST',
+      estadoReproducao: current?.programacao?.tipo === 'CANAL' ? 'PLAYING_BASE' : current?.modo === 'CANAL_CONTINUO' ? 'CANAL_CONTINUO' : 'PLAYLIST',
       versaoConfiguracao: current?.tela.versaoConfiguracao,
       playlistId: current?.playlist?.id,
       playlistVersao: current?.playlist?.versao,
@@ -229,9 +281,16 @@ export class PlayerFacadeService implements OnDestroy {
   private handleAuthenticatedError(error: unknown) {
     if (error instanceof HttpErrorResponse && error.status === 401) {
       this.invalidateCredential();
+    } else if (error instanceof HttpErrorResponse && error.status === 403) {
+      // A suspensão não desvincula o dispositivo; descarta a configuração e continua consultando.
+      this.revisaoSuspensao++;
+      this.configuration.set(null);
+      this.currentMediaId = undefined;
+      this.connectionUnavailable.set(false);
+      this.state.set('MODULO_SUSPENSO');
     } else {
       this.connectionUnavailable.set(true);
-      if (!this.configuration()) {
+      if (!this.configuration() && this.state() !== 'MODULO_SUSPENSO') {
         this.state.set('CONEXAO_INDISPONIVEL');
       }
     }
